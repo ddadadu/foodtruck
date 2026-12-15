@@ -411,6 +411,9 @@ export function CustomerPage() {
                 </span>
               </div>
             </div>
+            <p className="mt-2 text-[11px] text-slate-500">
+              ※ 현장 주문 우선 처리 정책으로 조리 순서가 일부 조정될 수 있으며, 10분 이상 대기한 웹 주문은 자동으로 최우선 처리됩니다.
+            </p>
           </div>
         )}
 

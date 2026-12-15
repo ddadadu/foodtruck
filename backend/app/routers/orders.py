@@ -1,10 +1,10 @@
-from datetime import date
+from datetime import date, timedelta
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func, text
+from sqlalchemy import and_, case, func, text
 from sqlalchemy.orm import Session, selectinload
 from app.auth import get_optional_admin, require_admin
-from app.config import kst_now, kst_today
+from app.config import kst_now, kst_today, settings
 from app.database import get_db
 from app.models import Menu, Order, OrderItem
 from app.schemas import (
@@ -298,10 +298,11 @@ def list_orders(
     target_date: Optional[date] = Query(default=None, alias="date"),
     order_status: Optional[OrderStatus] = Query(default=None, alias="status"),
     channel: Optional[OrderChannel] = Query(default=None),
+    sort: str = Query(default="onsite_first", pattern="^(onsite_first|fifo)$"),
     db: Session = Depends(get_db),
     _: str = Depends(require_admin),
 ) -> list[Order]:
-    """List unified web & onsite orders for operator queue management."""
+    """List unified web & onsite orders sorted by onsite priority or FIFO."""
     query_date = target_date or kst_today()
     query = (
         db.query(Order)
@@ -313,7 +314,35 @@ def list_orders(
     if channel is not None:
         query = query.filter(Order.channel == channel.value)
 
-    return query.order_by(Order.order_number.asc()).all()
+    if sort == "fifo":
+        return query.order_by(Order.order_number.asc()).all()
+
+    urgent_cutoff = kst_now() - timedelta(minutes=settings.WEB_PRIORITY_WAIT_MINUTES)
+    priority_tier = case(
+        (Order.status == OrderStatus.COOKING.value, 0),
+        (
+            and_(
+                Order.status == OrderStatus.RECEIVED.value,
+                Order.channel == OrderChannel.WEB.value,
+                Order.created_at <= urgent_cutoff,
+            ),
+            1,
+        ),
+        (
+            and_(
+                Order.status == OrderStatus.RECEIVED.value,
+                Order.channel == OrderChannel.ONSITE.value,
+            ),
+            2,
+        ),
+        (Order.status == OrderStatus.RECEIVED.value, 3),
+        (Order.status == OrderStatus.COMPLETED.value, 4),
+        else_=5,
+    )
+    return query.order_by(
+        priority_tier.asc(),
+        Order.order_number.asc(),
+    ).all()
 
 
 @router.patch("/{order_id}/status", response_model=OrderResponse)

@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     ADMIN_PASSWORD: str = "foodtruck1234"
     AUTH_SECRET: str = "change-this-secret-in-production"
     TOKEN_EXPIRE_HOURS: int = 24
+    WEB_PRIORITY_WAIT_MINUTES: int = 10
 
 
 settings = Settings()

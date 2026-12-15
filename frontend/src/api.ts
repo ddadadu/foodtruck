@@ -176,11 +176,13 @@ export function fetchOrders(filters?: {
   date?: string;
   status?: OrderStatus;
   channel?: OrderChannel;
+  sort?: "onsite_first" | "fifo";
 }): Promise<Order[]> {
   const params = new URLSearchParams();
   if (filters?.date) params.set("date", filters.date);
   if (filters?.status) params.set("status", filters.status);
   if (filters?.channel) params.set("channel", filters.channel);
+  if (filters?.sort) params.set("sort", filters.sort);
   const query = params.toString();
   return request<Order[]>(`/api/orders${query ? `?${query}` : ""}`, {}, true);
 }
