@@ -1,5 +1,6 @@
 from sqlalchemy.orm import Session
-from app.models import Menu, Order
+from app.config import kst_now
+from app.models import Menu, Order, TruckSettings
 
 INITIAL_MENUS = [
     {
@@ -48,3 +49,22 @@ def seed_menus(db: Session) -> None:
     for item in INITIAL_MENUS:
         db.add(Menu(**item, is_sold_out=False))
     db.commit()
+
+
+def get_or_create_settings(db: Session) -> TruckSettings:
+    """Return singleton truck settings row, initializing defaults on first access."""
+    cfg = db.query(TruckSettings).filter(TruckSettings.id == 1).first()
+    if cfg is not None:
+        return cfg
+
+    cfg = TruckSettings(
+        id=1,
+        is_web_order_paused=False,
+        max_active_orders=20,
+        avg_prep_minutes=3,
+        updated_at=kst_now(),
+    )
+    db.add(cfg)
+    db.commit()
+    db.refresh(cfg)
+    return cfg

@@ -88,7 +88,26 @@ export interface LoginResponse {
 export interface QueueBoardResponse {
   business_date: string;
   waiting_count: number;
+  estimated_wait_minutes: number;
+  avg_prep_minutes: number;
+  max_active_orders: number;
+  is_web_order_paused: boolean;
+  web_order_available: boolean;
+  web_order_block_reason: string | null;
   received_numbers: number[];
   cooking_numbers: number[];
   completed_numbers: number[];
+}
+
+export interface TruckSettings {
+  is_web_order_paused: boolean;
+  max_active_orders: number;
+  avg_prep_minutes: number;
+  updated_at: string;
+}
+
+export interface TruckSettingsUpdatePayload {
+  is_web_order_paused?: boolean;
+  max_active_orders?: number;
+  avg_prep_minutes?: number;
 }

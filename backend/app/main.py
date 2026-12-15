@@ -3,8 +3,8 @@ import time
 from fastapi import FastAPI
 from sqlalchemy import text
 from app.database import Base, SessionLocal, engine
-from app.routers import auth, health, menus, orders
-from app.seed import seed_menus
+from app.routers import auth, health, menus, orders, settings as settings_router
+from app.seed import get_or_create_settings, seed_menus
 
 
 @asynccontextmanager
@@ -40,6 +40,7 @@ async def lifespan(_: FastAPI):
     db = SessionLocal()
     try:
         seed_menus(db)
+        get_or_create_settings(db)
     finally:
         db.close()
 
@@ -58,3 +59,4 @@ app.include_router(health.router, prefix="/api")
 app.include_router(auth.router, prefix="/api")
 app.include_router(menus.router, prefix="/api")
 app.include_router(orders.router, prefix="/api")
+app.include_router(settings_router.router, prefix="/api")

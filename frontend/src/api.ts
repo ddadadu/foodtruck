@@ -10,6 +10,8 @@ import type {
   OrderCreatePayload,
   OrderStatus,
   QueueBoardResponse,
+  TruckSettings,
+  TruckSettingsUpdatePayload,
 } from "./types";
 
 const TOKEN_STORAGE_KEY = "foodtruck_admin_token";
@@ -222,4 +224,19 @@ export function cancelCustomerOrder(
       ...(date ? { date } : {}),
     }),
   });
+}
+
+export function fetchTruckSettings(): Promise<TruckSettings> {
+  return request<TruckSettings>("/api/settings");
+}
+
+export function updateTruckSettings(payload: TruckSettingsUpdatePayload): Promise<TruckSettings> {
+  return request<TruckSettings>(
+    "/api/settings",
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    },
+    true
+  );
 }

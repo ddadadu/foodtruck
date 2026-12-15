@@ -7,6 +7,7 @@ from app.auth import get_optional_admin, require_admin
 from app.config import kst_now, kst_today, settings
 from app.database import get_db
 from app.models import Menu, Order, OrderItem
+from app.seed import get_or_create_settings
 from app.schemas import (
     CustomerOrderCancelRequest,
     DailySummaryResponse,
@@ -75,6 +76,32 @@ def create_order(
     business_date = kst_today()
     lock_key = int(business_date.strftime("%Y%m%d"))
     db.execute(text("SELECT pg_advisory_xact_lock(:lock_key)"), {"lock_key": lock_key})
+
+    if payload.channel == OrderChannel.WEB:
+        truck_cfg = get_or_create_settings(db)
+        if truck_cfg.is_web_order_paused:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="현재 운영자가 웹 주문을 일시 중지했습니다. 잠시 후 다시 시도하거나 현장에서 주문해 주세요.",
+            )
+        if truck_cfg.max_active_orders > 0:
+            active_count = (
+                db.query(func.count(Order.id))
+                .filter(
+                    Order.business_date == business_date,
+                    Order.status.in_([OrderStatus.RECEIVED.value, OrderStatus.COOKING.value]),
+                )
+                .scalar()
+                or 0
+            )
+            if active_count >= truck_cfg.max_active_orders:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail=(
+                        f"현재 진행 중인 주문이 상한({truck_cfg.max_active_orders}건)에 도달해 "
+                        "웹 주문을 잠시 중단합니다. 앞 주문 완료 시 자동 재개됩니다."
+                    ),
+                )
 
     max_order_num = (
         db.query(func.max(Order.order_number))
@@ -153,9 +180,32 @@ def get_queue_board(db: Session = Depends(get_db)) -> QueueBoardResponse:
     )
     completed_numbers = [o.order_number for o in completed_orders[:8]]
 
+    waiting_count = len(received_numbers) + len(cooking_numbers)
+    truck_cfg = get_or_create_settings(db)
+    estimated_wait_minutes = waiting_count * truck_cfg.avg_prep_minutes
+
+    if truck_cfg.is_web_order_paused:
+        web_order_available = False
+        web_order_block_reason = "현재 운영자가 웹 주문을 일시 중지했습니다. 잠시 후 다시 이용해 주세요."
+    elif truck_cfg.max_active_orders > 0 and waiting_count >= truck_cfg.max_active_orders:
+        web_order_available = False
+        web_order_block_reason = (
+            f"현재 주문 폭주로 웹 접수를 잠시 쉬고 있습니다 ({waiting_count}/{truck_cfg.max_active_orders}팀). "
+            "앞 주문 완료 시 자동 재개됩니다."
+        )
+    else:
+        web_order_available = True
+        web_order_block_reason = None
+
     return QueueBoardResponse(
         business_date=query_date,
-        waiting_count=len(received_numbers) + len(cooking_numbers),
+        waiting_count=waiting_count,
+        estimated_wait_minutes=estimated_wait_minutes,
+        avg_prep_minutes=truck_cfg.avg_prep_minutes,
+        max_active_orders=truck_cfg.max_active_orders,
+        is_web_order_paused=truck_cfg.is_web_order_paused,
+        web_order_available=web_order_available,
+        web_order_block_reason=web_order_block_reason,
         received_numbers=received_numbers,
         cooking_numbers=cooking_numbers,
         completed_numbers=completed_numbers,

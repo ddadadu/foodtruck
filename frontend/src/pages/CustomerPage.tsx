@@ -283,6 +283,7 @@ export function CustomerPage() {
       const message = err instanceof ApiError ? err.message : "주문 접수에 실패했습니다.";
       setOrderError(message);
       await loadMenus();
+      await loadBoard();
     } finally {
       setSubmittingOrder(false);
     }
@@ -387,11 +388,29 @@ export function CustomerPage() {
       <main className="mx-auto max-w-2xl px-4 py-5">
         {board && (
           <div className="mb-4 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm">
-            <div className="mb-2 flex items-center justify-between">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-extrabold text-slate-800">실시간 주문 현황판</span>
-              <span className="rounded-full bg-orange-100 px-2.5 py-0.5 text-xs font-bold text-orange-700">
-                현재 대기 {board.waiting_count}팀
-              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="rounded-full bg-orange-100 px-2.5 py-0.5 text-xs font-bold text-orange-700">
+                  현재 대기 {board.waiting_count}
+                  {board.max_active_orders > 0 ? ` / ${board.max_active_orders}` : ""}팀
+                </span>
+                <span
+                  className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                    board.estimated_wait_minutes === 0
+                      ? "bg-emerald-100 text-emerald-700"
+                      : board.estimated_wait_minutes >= 30
+                      ? "bg-rose-100 text-rose-700"
+                      : "bg-amber-100 text-amber-800"
+                  }`}
+                >
+                  {board.estimated_wait_minutes === 0
+                    ? "바로 조리 가능"
+                    : board.estimated_wait_minutes >= 30
+                    ? `예상 약 ${board.estimated_wait_minutes}분 (혼잡)`
+                    : `예상 약 ${board.estimated_wait_minutes}분`}
+                </span>
+              </div>
             </div>
             <div className="grid gap-2 text-xs sm:grid-cols-2">
               <div className="rounded-xl bg-blue-50 px-3 py-2">
@@ -411,6 +430,17 @@ export function CustomerPage() {
                 </span>
               </div>
             </div>
+            {!board.web_order_available && board.web_order_block_reason && (
+              <div className="mt-2.5 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                <div>
+                  <p>{board.web_order_block_reason}</p>
+                  <p className="mt-0.5 font-normal text-rose-700">
+                    ※ 이미 접수된 주문의 상태 조회 및 접수중 취소는 정상 이용 가능합니다.
+                  </p>
+                </div>
+              </div>
+            )}
             <p className="mt-2 text-[11px] text-slate-500">
               ※ 현장 주문 우선 처리 정책으로 조리 순서가 일부 조정될 수 있으며, 10분 이상 대기한 웹 주문은 자동으로 최우선 처리됩니다.
             </p>
@@ -507,6 +537,14 @@ export function CustomerPage() {
                             className="cursor-not-allowed rounded-xl bg-slate-300 px-3 py-2 text-xs font-bold text-slate-500"
                           >
                             주문 불가
+                          </button>
+                        ) : board && !board.web_order_available && qty === 0 ? (
+                          <button
+                            type="button"
+                            disabled
+                            className="cursor-not-allowed rounded-xl bg-slate-200 px-3 py-2 text-xs font-bold text-slate-500"
+                          >
+                            웹 주문 일시중단
                           </button>
                         ) : qty === 0 ? (
                           <button
@@ -747,14 +785,15 @@ export function CustomerPage() {
             </div>
             <button
               type="button"
+              disabled={Boolean(board && !board.web_order_available)}
               onClick={() => {
                 setOrderError(null);
                 setCheckoutOpen(true);
               }}
-              className="inline-flex items-center gap-2 rounded-xl bg-orange-500 px-5 py-3 text-sm font-bold text-white shadow-sm hover:bg-orange-600"
+              className="inline-flex items-center gap-2 rounded-xl bg-orange-500 px-5 py-3 text-sm font-bold text-white shadow-sm hover:bg-orange-600 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500"
             >
               <ShoppingBag className="h-4 w-4" />
-              주문 확인하기
+              {board && !board.web_order_available ? "웹 주문 일시중단" : "주문 확인하기"}
             </button>
           </div>
         </div>
@@ -787,6 +826,22 @@ export function CustomerPage() {
                   </div>
                 ))}
               </div>
+
+              {board && (
+                <div
+                  className={`rounded-xl border px-3 py-2 text-xs font-medium ${
+                    !board.web_order_available
+                      ? "border-rose-200 bg-rose-50 text-rose-800"
+                      : (board.waiting_count + 1) * board.avg_prep_minutes >= 30
+                      ? "border-amber-200 bg-amber-50 text-amber-900"
+                      : "border-slate-200 bg-slate-50 text-slate-700"
+                  }`}
+                >
+                  {!board.web_order_available
+                    ? board.web_order_block_reason
+                    : `현재 대기 ${board.waiting_count}팀 · 지금 주문 시 예상 대기 약 ${(board.waiting_count + 1) * board.avg_prep_minutes}분`}
+                </div>
+              )}
 
               <div>
                 <p className="mb-2 text-xs font-bold text-slate-700">
@@ -858,10 +913,16 @@ export function CustomerPage() {
 
               <button
                 type="submit"
-                disabled={submittingOrder || cartItems.length === 0}
-                className="w-full rounded-xl bg-orange-500 py-3.5 text-sm font-extrabold text-white shadow-sm hover:bg-orange-600 disabled:opacity-60"
+                disabled={
+                  submittingOrder ||
+                  cartItems.length === 0 ||
+                  Boolean(board && !board.web_order_available)
+                }
+                className="w-full rounded-xl bg-orange-500 py-3.5 text-sm font-extrabold text-white shadow-sm hover:bg-orange-600 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500"
               >
-                {submittingOrder
+                {board && !board.web_order_available
+                  ? "웹 주문 일시중단"
+                  : submittingOrder
                   ? "주문 접수 중..."
                   : `${formatCurrency(totalAmount)} 주문 접수하기`}
               </button>

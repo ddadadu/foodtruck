@@ -125,6 +125,14 @@ erDiagram
         int unit_price_snapshot "주문 시점 단가 스냅샷"
         int quantity
     }
+
+    truck_settings {
+        int id PK "싱글톤 설정 (id=1)"
+        bool is_web_order_paused "운영자 웹 주문 수동 일시중지"
+        int max_active_orders "동시 미완료(접수+조리중) 상한 (0=무제한)"
+        int avg_prep_minutes "건당 평균 조리시간(분)"
+        timestamptz updated_at
+    }
 ```
 
 ---
@@ -134,8 +142,9 @@ erDiagram
 1. **단일 진입점 (Nginx Reverse Proxy)**:
    - 브라우저는 `http://3.25.132.60/` 또는 `http://3.25.132.60/admin` 으로 접속하고, API는 동일 오리진 `/api/*` 로 요청합니다.
    - CORS 설정 문제 없이 동작하며, 백엔드(`8000`)와 DB(`5432`) 포트를 AWS Security Group에 노출하지 않아 보안이 강화됩니다.
-2. **웹/현장 통합 주문번호 채번 (`Asia/Seoul` 기준)**:
+2. **웹/현장 통합 주문번호 채번 및 폭주 제어 (`Asia/Seoul` 기준)**:
    - 손님 웹 주문(`WEB`)과 운영자 현장 POS 주문(`ONSITE`) 모두 PostgreSQL 트랜잭션 내에서 `pg_advisory_xact_lock`으로 동시성 충돌을 막고 당일 순번(`#1`, `#2`, `#3`…)을 부여합니다.
+   - `WEB` 주문은 같은 락 안에서 `truck_settings`의 수동 일시중지(`503`) 및 동시 미완료 주문 상한(`429`)을 원자적으로 검사해 주문 폭주 시에도 정확히 상한까지만 허용합니다.
 3. **데이터 영속성 (SQLite 미사용)**:
    - `postgres:16-alpine` 컨테이너와 Named Volume(`pgdata`)을 연결해 컨테이너 재시작(`docker compose down && docker compose up -d`) 후에도 메뉴 품절 상태와 당일 주문 내역이 그대로 유지됩니다.
 4. **ELB · Auto Scaling · RDS 미적용 근거 (MVP 범위)**:

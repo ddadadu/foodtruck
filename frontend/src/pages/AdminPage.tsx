@@ -6,7 +6,9 @@ import {
   LogOut,
   Minus,
   PackageX,
+  PauseCircle,
   Pencil,
+  PlayCircle,
   Plus,
   RefreshCw,
   ShoppingCart,
@@ -24,12 +26,14 @@ import {
   fetchDailySummary,
   fetchMenus,
   fetchOrders,
+  fetchTruckSettings,
   getStoredToken,
   setStoredToken,
   setUnauthorizedHandler,
   updateMenu,
   updateMenuSoldOut,
   updateOrderStatus,
+  updateTruckSettings,
 } from "../api";
 import { AdminLoginForm } from "../components/AdminLoginForm";
 import { ChannelBadge, PaymentBadge, StatusBadge } from "../components/StatusBadge";
@@ -40,6 +44,7 @@ import type {
   OrderChannel,
   OrderStatus,
   PaymentMethod,
+  TruckSettings,
 } from "../types";
 import {
   downloadSummaryCsv,
@@ -70,6 +75,14 @@ export function AdminPage() {
   const [sortMode, setSortMode] = useState<QueueSortMode>("onsite_first");
   const [actionError, setActionError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+
+  // Truck surge settings state
+  const [truckSettings, setTruckSettings] = useState<TruckSettings | null>(null);
+  const [limitInput, setLimitInput] = useState("20");
+  const [prepInput, setPrepInput] = useState("3");
+  const [settingsInitialized, setSettingsInitialized] = useState(false);
+  const [settingsSaving, setSettingsSaving] = useState(false);
+  const [settingsNotice, setSettingsNotice] = useState<string | null>(null);
 
   // POS state
   const [posCart, setPosCart] = useState<Record<number, number>>({});
@@ -123,19 +136,26 @@ export function AdminPage() {
   const refreshQueueAndMenus = useCallback(async () => {
     if (!adminUser) return;
     try {
-      const [menuData, orderData] = await Promise.all([
+      const [menuData, orderData, cfgData] = await Promise.all([
         fetchMenus(),
         fetchOrders({ sort: sortMode }),
+        fetchTruckSettings(),
       ]);
       setMenus(menuData);
       setOrders(orderData);
+      setTruckSettings(cfgData);
+      if (!settingsInitialized) {
+        setLimitInput(String(cfgData.max_active_orders));
+        setPrepInput(String(cfgData.avg_prep_minutes));
+        setSettingsInitialized(true);
+      }
       setActionError(null);
     } catch (err) {
       if (err instanceof ApiError && err.status !== 401) {
         setActionError(err.message);
       }
     }
-  }, [adminUser, sortMode]);
+  }, [adminUser, sortMode, settingsInitialized]);
 
   const loadSummary = useCallback(
     async (dateStr: string) => {
@@ -226,6 +246,60 @@ export function AdminPage() {
       await refreshQueueAndMenus();
     } catch (err) {
       setActionError(err instanceof ApiError ? err.message : "품절 상태 변경에 실패했습니다.");
+    }
+  };
+
+  const handleToggleWebPause = async () => {
+    if (!truckSettings) return;
+    setSettingsSaving(true);
+    setSettingsNotice(null);
+    setActionError(null);
+    try {
+      const updated = await updateTruckSettings({
+        is_web_order_paused: !truckSettings.is_web_order_paused,
+      });
+      setTruckSettings(updated);
+      setSettingsNotice(
+        updated.is_web_order_paused
+          ? "웹 주문 접수를 일시 중지했습니다. (현장 POS는 계속 가능)"
+          : "웹 주문 접수를 재개했습니다."
+      );
+    } catch (err) {
+      setActionError(err instanceof ApiError ? err.message : "웹 주문 제어 변경에 실패했습니다.");
+    } finally {
+      setSettingsSaving(false);
+    }
+  };
+
+  const handleSaveSettings = async (e: FormEvent) => {
+    e.preventDefault();
+    const parsedLimit = Number(limitInput);
+    const parsedPrep = Number(prepInput);
+    if (!Number.isInteger(parsedLimit) || parsedLimit < 0 || parsedLimit > 200) {
+      setActionError("동시 미완료 상한은 0 이상 200 이하의 정수로 입력해 주세요. (0 = 무제한)");
+      return;
+    }
+    if (!Number.isInteger(parsedPrep) || parsedPrep < 1 || parsedPrep > 60) {
+      setActionError("건당 평균 조리시간은 1분 이상 60분 이하의 정수로 입력해 주세요.");
+      return;
+    }
+
+    setSettingsSaving(true);
+    setSettingsNotice(null);
+    setActionError(null);
+    try {
+      const updated = await updateTruckSettings({
+        max_active_orders: parsedLimit,
+        avg_prep_minutes: parsedPrep,
+      });
+      setTruckSettings(updated);
+      setLimitInput(String(updated.max_active_orders));
+      setPrepInput(String(updated.avg_prep_minutes));
+      setSettingsNotice("폭주 방지 설정이 저장되었습니다.");
+    } catch (err) {
+      setActionError(err instanceof ApiError ? err.message : "설정 저장에 실패했습니다.");
+    } finally {
+      setSettingsSaving(false);
     }
   };
 
@@ -467,6 +541,116 @@ export function AdminPage() {
 
         {activeTab === "queue" && (
           <section className="space-y-4">
+            {truckSettings && (
+              <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-sm font-extrabold text-slate-900">
+                        웹 주문 접수 제어 (폭주 방지)
+                      </h2>
+                      {truckSettings.is_web_order_paused ? (
+                        <span className="rounded-full bg-rose-100 px-2.5 py-0.5 text-xs font-bold text-rose-700">
+                          웹 주문 수동 중지됨
+                        </span>
+                      ) : truckSettings.max_active_orders > 0 &&
+                        statusCounts.RECEIVED + statusCounts.COOKING >=
+                          truckSettings.max_active_orders ? (
+                        <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-bold text-amber-800">
+                          상한 도달 자동 제한 ({statusCounts.RECEIVED + statusCounts.COOKING}/
+                          {truckSettings.max_active_orders}건)
+                        </span>
+                      ) : (
+                        <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-bold text-emerald-700">
+                          웹 주문 접수중 ({statusCounts.RECEIVED + statusCounts.COOKING}
+                          {truckSettings.max_active_orders > 0
+                            ? `/${truckSettings.max_active_orders}`
+                            : ""}
+                          건)
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-0.5 text-xs text-slate-500">
+                      진행 중(접수+조리중) 건수가 상한에 도달하거나 수동 중지 시 웹 주문만 제한되며, 현장 POS는 항상 접수됩니다.
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={settingsSaving}
+                    onClick={handleToggleWebPause}
+                    className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-extrabold text-white transition disabled:opacity-60 ${
+                      truckSettings.is_web_order_paused
+                        ? "bg-emerald-600 hover:bg-emerald-700"
+                        : "bg-rose-600 hover:bg-rose-700"
+                    }`}
+                  >
+                    {truckSettings.is_web_order_paused ? (
+                      <>
+                        <PlayCircle className="h-4 w-4" />
+                        웹 주문 재개
+                      </>
+                    ) : (
+                      <>
+                        <PauseCircle className="h-4 w-4" />
+                        웹 주문 일시중지
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                <form
+                  onSubmit={handleSaveSettings}
+                  className="mt-3 flex flex-wrap items-end gap-2.5 border-t border-slate-100 pt-3"
+                >
+                  <div>
+                    <label
+                      htmlFor="wip-limit-input"
+                      className="mb-1 block text-[11px] font-bold text-slate-600"
+                    >
+                      동시 미완료 상한 (0=무제한)
+                    </label>
+                    <input
+                      id="wip-limit-input"
+                      type="number"
+                      min={0}
+                      max={200}
+                      value={limitInput}
+                      onChange={(e) => setLimitInput(e.target.value)}
+                      className="w-36 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="prep-minutes-input"
+                      className="mb-1 block text-[11px] font-bold text-slate-600"
+                    >
+                      건당 평균 조리시간(분)
+                    </label>
+                    <input
+                      id="prep-minutes-input"
+                      type="number"
+                      min={1}
+                      max={60}
+                      value={prepInput}
+                      onChange={(e) => setPrepInput(e.target.value)}
+                      className="w-32 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={settingsSaving}
+                    className="rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-60"
+                  >
+                    설정 저장
+                  </button>
+                  {settingsNotice && (
+                    <span className="text-xs font-semibold text-emerald-700">{settingsNotice}</span>
+                  )}
+                </form>
+              </div>
+            )}
+
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
               {(["RECEIVED", "COOKING", "COMPLETED", "CANCELED"] as const).map((st) => (
                 <div key={st} className="rounded-xl border border-slate-200 bg-white p-3">
@@ -720,6 +904,16 @@ export function AdminPage() {
         {activeTab === "pos" && (
           <section className="grid gap-5 lg:grid-cols-3">
             <div className="space-y-3 lg:col-span-2">
+              {truckSettings &&
+                (truckSettings.is_web_order_paused ||
+                  (truckSettings.max_active_orders > 0 &&
+                    statusCounts.RECEIVED + statusCounts.COOKING >=
+                      truckSettings.max_active_orders)) && (
+                  <div className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs font-semibold text-blue-800">
+                    ※ 현재 웹 주문이 제한되어 있으나 현장 POS 주문은 정상 접수할 수 있습니다.
+                  </div>
+                )}
+
               {posSuccessOrder && (
                 <div className="flex items-center justify-between rounded-2xl border border-emerald-300 bg-emerald-50 p-4">
                   <div>

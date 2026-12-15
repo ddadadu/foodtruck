@@ -135,9 +135,30 @@ class DailySummaryResponse(BaseModel):
 class QueueBoardResponse(BaseModel):
     business_date: date
     waiting_count: int
+    estimated_wait_minutes: int
+    avg_prep_minutes: int
+    max_active_orders: int
+    is_web_order_paused: bool
+    web_order_available: bool
+    web_order_block_reason: Optional[str] = None
     received_numbers: list[int]
     cooking_numbers: list[int]
     completed_numbers: list[int]
+
+
+class TruckSettingsResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    is_web_order_paused: bool
+    max_active_orders: int
+    avg_prep_minutes: int
+    updated_at: datetime
+
+
+class TruckSettingsUpdateRequest(BaseModel):
+    is_web_order_paused: Optional[bool] = None
+    max_active_orders: Optional[int] = Field(default=None, ge=0, le=200)
+    avg_prep_minutes: Optional[int] = Field(default=None, ge=1, le=60)
 
 
 class CustomerOrderCancelRequest(BaseModel):

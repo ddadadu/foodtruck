@@ -75,3 +75,17 @@ class OrderItem(Base):
     quantity: Mapped[int] = mapped_column(Integer, nullable=False)
 
     order: Mapped[Order] = relationship("Order", back_populates="items")
+
+
+class TruckSettings(Base):
+    """Singleton operational settings for web-order throttling and wait-time estimation."""
+
+    __tablename__ = "truck_settings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    is_web_order_paused: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    max_active_orders: Mapped[int] = mapped_column(Integer, nullable=False, default=20)
+    avg_prep_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=kst_now, onupdate=kst_now
+    )
