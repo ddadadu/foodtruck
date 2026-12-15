@@ -44,6 +44,7 @@ import type {
 import {
   downloadSummaryCsv,
   formatCurrency,
+  formatElapsedWait,
   formatKstTime,
   getKstTodayString,
   PAYMENT_LABELS,
@@ -66,6 +67,7 @@ export function AdminPage() {
   const [statusFilter, setStatusFilter] = useState<QueueStatusFilter>("ACTIVE");
   const [channelFilter, setChannelFilter] = useState<QueueChannelFilter>("ALL");
   const [actionError, setActionError] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   // POS state
   const [posCart, setPosCart] = useState<Record<number, number>>({});
@@ -155,6 +157,11 @@ export function AdminPage() {
     const timer = window.setInterval(refreshQueueAndMenus, 3000);
     return () => window.clearInterval(timer);
   }, [adminUser, refreshQueueAndMenus]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 15000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     if (adminUser && activeTab === "summary") {
@@ -539,9 +546,28 @@ export function AdminPage() {
                           <ChannelBadge channel={order.channel} />
                           <PaymentBadge method={order.payment_method} />
                         </div>
-                        <span className="text-xs font-medium text-slate-400">
-                          {formatKstTime(order.created_at)}
-                        </span>
+                        <div className="flex flex-col items-end gap-1 text-right">
+                          <span className="text-xs font-medium text-slate-400">
+                            {formatKstTime(order.created_at)}
+                          </span>
+                          {(order.status === "RECEIVED" || order.status === "COOKING") &&
+                            (() => {
+                              const wait = formatElapsedWait(order.created_at, nowMs);
+                              const badgeClass =
+                                wait.minutes >= 10
+                                  ? "bg-rose-100 text-rose-700"
+                                  : wait.minutes >= 5
+                                  ? "bg-amber-100 text-amber-800"
+                                  : "bg-slate-100 text-slate-600";
+                              return (
+                                <span
+                                  className={`rounded-md px-2 py-0.5 text-[11px] font-bold ${badgeClass}`}
+                                >
+                                  {wait.label}
+                                </span>
+                              );
+                            })()}
+                        </div>
                       </div>
 
                       <ul className="mt-3 space-y-1 rounded-xl bg-slate-50 p-3 text-sm">

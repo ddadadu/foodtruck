@@ -58,6 +58,26 @@ export function getKstTodayString(): string {
   return `${y}-${m}-${d}`;
 }
 
+export function formatElapsedWait(
+  isoDateTime: string,
+  nowMs: number
+): { label: string; minutes: number } {
+  const createdMs = new Date(isoDateTime).getTime();
+  if (Number.isNaN(createdMs)) {
+    return { label: "방금 전", minutes: 0 };
+  }
+  const diffMinutes = Math.max(0, Math.floor((nowMs - createdMs) / 60000));
+  if (diffMinutes < 1) {
+    return { label: "방금 전", minutes: 0 };
+  }
+  if (diffMinutes < 60) {
+    return { label: `${diffMinutes}분 경과`, minutes: diffMinutes };
+  }
+  const hours = Math.floor(diffMinutes / 60);
+  const mins = diffMinutes % 60;
+  return { label: `${hours}시간 ${mins}분 경과`, minutes: diffMinutes };
+}
+
 function escapeCsvCell(value: string): string {
   const escaped = value.replace(/"/g, '""');
   return `"${escaped}"`;

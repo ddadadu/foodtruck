@@ -84,3 +84,11 @@ export interface LoginResponse {
   token_type: string;
   username: string;
 }
+
+export interface QueueBoardResponse {
+  business_date: string;
+  waiting_count: number;
+  received_numbers: number[];
+  cooking_numbers: number[];
+  completed_numbers: number[];
+}

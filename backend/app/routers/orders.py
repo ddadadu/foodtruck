@@ -8,6 +8,7 @@ from app.config import kst_now, kst_today
 from app.database import get_db
 from app.models import Menu, Order, OrderItem
 from app.schemas import (
+    CustomerOrderCancelRequest,
     DailySummaryResponse,
     OrderChannel,
     OrderCreateRequest,
@@ -15,6 +16,7 @@ from app.schemas import (
     OrderStatus,
     OrderStatusUpdateRequest,
     PaymentMethod,
+    QueueBoardResponse,
 )
 
 router = APIRouter(prefix="/orders", tags=["orders"])
@@ -120,6 +122,100 @@ def create_order(
         .one()
     )
     return created
+
+
+@router.get("/board", response_model=QueueBoardResponse)
+def get_queue_board(db: Session = Depends(get_db)) -> QueueBoardResponse:
+    """Return today's public live queue numbers without exposing customer nicknames."""
+    query_date = kst_today()
+    orders = (
+        db.query(Order)
+        .filter(
+            Order.business_date == query_date,
+            Order.status.in_(
+                [
+                    OrderStatus.RECEIVED.value,
+                    OrderStatus.COOKING.value,
+                    OrderStatus.COMPLETED.value,
+                ]
+            ),
+        )
+        .order_by(Order.order_number.asc())
+        .all()
+    )
+
+    received_numbers = [o.order_number for o in orders if o.status == OrderStatus.RECEIVED.value]
+    cooking_numbers = [o.order_number for o in orders if o.status == OrderStatus.COOKING.value]
+    completed_orders = sorted(
+        [o for o in orders if o.status == OrderStatus.COMPLETED.value],
+        key=lambda o: o.updated_at,
+        reverse=True,
+    )
+    completed_numbers = [o.order_number for o in completed_orders[:8]]
+
+    return QueueBoardResponse(
+        business_date=query_date,
+        waiting_count=len(received_numbers) + len(cooking_numbers),
+        received_numbers=received_numbers,
+        cooking_numbers=cooking_numbers,
+        completed_numbers=completed_numbers,
+    )
+
+
+@router.post("/cancel", response_model=OrderResponse)
+def cancel_customer_order(
+    payload: CustomerOrderCancelRequest,
+    db: Session = Depends(get_db),
+) -> Order:
+    """Allow a customer to cancel their own order only while status is RECEIVED."""
+    cleaned_nickname = payload.nickname.strip()
+    if not cleaned_nickname:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="닉네임을 입력해 주세요.",
+        )
+
+    query_date = payload.date or kst_today()
+    order = (
+        db.query(Order)
+        .options(selectinload(Order.items))
+        .filter(Order.business_date == query_date, Order.order_number == payload.order_number)
+        .first()
+    )
+    if not order or order.customer_nickname.strip().lower() != cleaned_nickname.lower():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="주문번호 또는 닉네임이 일치하는 주문을 찾을 수 없습니다.",
+        )
+
+    current_status = OrderStatus(order.status)
+    if current_status == OrderStatus.COOKING:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="이미 조리가 시작되어 주문을 취소할 수 없습니다.",
+        )
+    if current_status == OrderStatus.COMPLETED:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="이미 완료된 주문은 취소할 수 없습니다.",
+        )
+    if current_status == OrderStatus.CANCELED:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="이미 취소된 주문입니다.",
+        )
+
+    order.status = OrderStatus.CANCELED.value
+    order.updated_at = kst_now()
+    db.commit()
+
+    updated = (
+        db.query(Order)
+        .options(selectinload(Order.items))
+        .filter(Order.id == order.id)
+        .one()
+    )
+    return updated
 
 
 @router.get("/lookup", response_model=OrderResponse)

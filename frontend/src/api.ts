@@ -9,6 +9,7 @@ import type {
   OrderChannel,
   OrderCreatePayload,
   OrderStatus,
+  QueueBoardResponse,
 } from "./types";
 
 const TOKEN_STORAGE_KEY = "foodtruck_admin_token";
@@ -200,4 +201,23 @@ export function fetchDailySummary(date?: string): Promise<DailySummary> {
   if (date) params.set("date", date);
   const query = params.toString();
   return request<DailySummary>(`/api/orders/summary${query ? `?${query}` : ""}`, {}, true);
+}
+
+export function fetchQueueBoard(): Promise<QueueBoardResponse> {
+  return request<QueueBoardResponse>("/api/orders/board");
+}
+
+export function cancelCustomerOrder(
+  orderNumber: number,
+  nickname: string,
+  date?: string
+): Promise<Order> {
+  return request<Order>("/api/orders/cancel", {
+    method: "POST",
+    body: JSON.stringify({
+      order_number: orderNumber,
+      nickname: nickname.trim(),
+      ...(date ? { date } : {}),
+    }),
+  });
 }

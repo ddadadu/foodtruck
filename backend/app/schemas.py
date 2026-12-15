@@ -130,3 +130,17 @@ class DailySummaryResponse(BaseModel):
     total_revenue: int
     canceled_amount: int
     orders: list[OrderResponse]
+
+
+class QueueBoardResponse(BaseModel):
+    business_date: date
+    waiting_count: int
+    received_numbers: list[int]
+    cooking_numbers: list[int]
+    completed_numbers: list[int]
+
+
+class CustomerOrderCancelRequest(BaseModel):
+    order_number: int = Field(ge=1)
+    nickname: str = Field(min_length=1, max_length=40)
+    date: Optional[date] = None

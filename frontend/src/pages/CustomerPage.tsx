@@ -11,10 +11,10 @@ import {
   X,
 } from "lucide-react";
 import { Link } from "react-router-dom";
-import { ApiError, createOrder, fetchMenus, lookupOrder } from "../api";
+import { ApiError, cancelCustomerOrder, createOrder, fetchMenus, fetchQueueBoard, lookupOrder } from "../api";
 import { OrderStatusStepper } from "../components/OrderStatusStepper";
 import { ChannelBadge, PaymentBadge, StatusBadge } from "../components/StatusBadge";
-import type { Menu, Order, PaymentMethod } from "../types";
+import type { Menu, Order, PaymentMethod, QueueBoardResponse } from "../types";
 import { formatCurrency, formatKstTime, getKstTodayString } from "../utils/format";
 
 type TabType = "order" | "lookup";
@@ -80,6 +80,9 @@ export function CustomerPage() {
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [lookupLoading, setLookupLoading] = useState(false);
   const [justOrderedInfo, setJustOrderedInfo] = useState<RecentOrderRef | null>(null);
+  const [board, setBoard] = useState<QueueBoardResponse | null>(null);
+  const [cancelingOrder, setCancelingOrder] = useState(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
 
   useEffect(() => {
     cartRef.current = cart;
@@ -136,11 +139,26 @@ export function CustomerPage() {
     }
   }, []);
 
+  const loadBoard = useCallback(async () => {
+    try {
+      const data = await fetchQueueBoard();
+      setBoard(data);
+    } catch {
+      // Non-critical polling error ignored
+    }
+  }, []);
+
   useEffect(() => {
     loadMenus();
     const timer = window.setInterval(loadMenus, 5000);
     return () => window.clearInterval(timer);
   }, [loadMenus]);
+
+  useEffect(() => {
+    loadBoard();
+    const timer = window.setInterval(loadBoard, 4000);
+    return () => window.clearInterval(timer);
+  }, [loadBoard]);
 
   const performLookup = useCallback(
     async (orderNumber: number, nickname: string, silent = false) => {
@@ -152,6 +170,7 @@ export function CustomerPage() {
         const order = await lookupOrder(orderNumber, nickname);
         setTrackedOrder(order);
         setLookupError(null);
+        setCancelError(null);
       } catch (err) {
         if (!silent) {
           setTrackedOrder(null);
@@ -258,6 +277,8 @@ export function CustomerPage() {
       );
       setActiveTab("lookup");
       setLookupError(null);
+      setCancelError(null);
+      await loadBoard();
     } catch (err) {
       const message = err instanceof ApiError ? err.message : "주문 접수에 실패했습니다.";
       setOrderError(message);
@@ -281,6 +302,34 @@ export function CustomerPage() {
     }
     setJustOrderedInfo(null);
     performLookup(num, nick);
+  };
+
+  const handleCustomerCancel = async () => {
+    if (!trackedOrder) return;
+    const confirmed = window.confirm(
+      `#${trackedOrder.order_number}번 주문을 취소할까요?\n접수 대기 상태에서만 취소할 수 있습니다.`
+    );
+    if (!confirmed) return;
+
+    setCancelingOrder(true);
+    setCancelError(null);
+    try {
+      const updated = await cancelCustomerOrder(
+        trackedOrder.order_number,
+        trackedOrder.customer_nickname,
+        trackedOrder.business_date
+      );
+      setTrackedOrder(updated);
+      setJustOrderedInfo(null);
+      await loadBoard();
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.message : "주문 취소에 실패했습니다.";
+      setCancelError(msg);
+      await performLookup(trackedOrder.order_number, trackedOrder.customer_nickname, true);
+      await loadBoard();
+    } finally {
+      setCancelingOrder(false);
+    }
   };
 
   return (
@@ -336,6 +385,35 @@ export function CustomerPage() {
       </header>
 
       <main className="mx-auto max-w-2xl px-4 py-5">
+        {board && (
+          <div className="mb-4 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm">
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-xs font-extrabold text-slate-800">실시간 주문 현황판</span>
+              <span className="rounded-full bg-orange-100 px-2.5 py-0.5 text-xs font-bold text-orange-700">
+                현재 대기 {board.waiting_count}팀
+              </span>
+            </div>
+            <div className="grid gap-2 text-xs sm:grid-cols-2">
+              <div className="rounded-xl bg-blue-50 px-3 py-2">
+                <span className="font-bold text-blue-800">조리 중: </span>
+                <span className="font-semibold text-blue-900">
+                  {board.cooking_numbers.length > 0
+                    ? board.cooking_numbers.map((n) => `#${n}`).join(", ")
+                    : "없음"}
+                </span>
+              </div>
+              <div className="rounded-xl bg-emerald-50 px-3 py-2">
+                <span className="font-bold text-emerald-800">픽업 대기(완료): </span>
+                <span className="font-semibold text-emerald-900">
+                  {board.completed_numbers.length > 0
+                    ? board.completed_numbers.map((n) => `#${n}`).join(", ")
+                    : "없음"}
+                </span>
+              </div>
+            </div>
+          </div>
+        )}
+
         {activeTab === "order" && (
           <section className="space-y-4">
             <div className="flex items-center justify-between">
@@ -595,6 +673,33 @@ export function CustomerPage() {
                 </div>
 
                 <OrderStatusStepper status={trackedOrder.status} />
+
+                {trackedOrder.status === "RECEIVED" && (
+                  <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs text-slate-600">
+                        접수 대기 상태에서만 취소 가능하며, 조리가 시작되면 취소할 수 없습니다.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={handleCustomerCancel}
+                        disabled={cancelingOrder}
+                        className="rounded-xl border border-rose-300 bg-white px-3.5 py-2 text-xs font-bold text-rose-700 hover:bg-rose-50 disabled:opacity-60"
+                      >
+                        {cancelingOrder ? "취소 처리 중..." : "주문 취소하기"}
+                      </button>
+                    </div>
+                    {cancelError && (
+                      <p className="text-xs font-semibold text-rose-600">{cancelError}</p>
+                    )}
+                  </div>
+                )}
+
+                {trackedOrder.status === "COOKING" && (
+                  <div className="rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-medium text-blue-800">
+                    조리가 시작되어 주문을 취소할 수 없습니다.
+                  </div>
+                )}
 
                 <div className="border-t border-slate-100 pt-3">
                   <h4 className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-500">
