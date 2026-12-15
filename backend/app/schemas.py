@@ -55,6 +55,28 @@ class SoldOutUpdateRequest(BaseModel):
     is_sold_out: bool
 
 
+class MenuCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    price: int = Field(ge=0, le=1000000)
+    description: str = Field(default="", max_length=200)
+    emoji: str = Field(default="🍽️", min_length=1, max_length=16)
+    sort_order: Optional[int] = Field(default=None, ge=0, le=9999)
+
+
+class MenuUpdateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    price: int = Field(ge=0, le=1000000)
+    description: str = Field(default="", max_length=200)
+    emoji: str = Field(default="🍽️", min_length=1, max_length=16)
+    sort_order: int = Field(ge=0, le=9999)
+    is_sold_out: Optional[bool] = None
+
+
+class MenuDeleteResponse(BaseModel):
+    deleted_id: int
+    name: str
+
+
 class OrderItemCreate(BaseModel):
     menu_id: int = Field(ge=1)
     quantity: int = Field(ge=1, le=99)
@@ -75,7 +97,7 @@ class OrderItemResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
-    menu_id: int
+    menu_id: Optional[int]
     menu_name_snapshot: str
     unit_price_snapshot: int
     quantity: int

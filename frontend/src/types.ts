@@ -20,9 +20,26 @@ export interface Menu {
   updated_at: string;
 }
 
+export interface MenuCreatePayload {
+  name: string;
+  price: number;
+  description: string;
+  emoji: string;
+  sort_order?: number;
+}
+
+export interface MenuUpdatePayload {
+  name: string;
+  price: number;
+  description: string;
+  emoji: string;
+  sort_order: number;
+  is_sold_out?: boolean;
+}
+
 export interface OrderItem {
   id: number;
-  menu_id: number;
+  menu_id: number | null;
   menu_name_snapshot: string;
   unit_price_snapshot: number;
   quantity: number;

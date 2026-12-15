@@ -3,6 +3,8 @@ import type {
   HealthResponse,
   LoginResponse,
   Menu,
+  MenuCreatePayload,
+  MenuUpdatePayload,
   Order,
   OrderChannel,
   OrderCreatePayload,
@@ -76,6 +78,10 @@ async function request<T>(
     throw new ApiError(message, response.status);
   }
 
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
   return (await response.json()) as T;
 }
 
@@ -104,6 +110,38 @@ export function updateMenuSoldOut(menuId: number, isSoldOut: boolean): Promise<M
     {
       method: "PATCH",
       body: JSON.stringify({ is_sold_out: isSoldOut }),
+    },
+    true
+  );
+}
+
+export function createMenu(payload: MenuCreatePayload): Promise<Menu> {
+  return request<Menu>(
+    "/api/menus",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+    true
+  );
+}
+
+export function updateMenu(menuId: number, payload: MenuUpdatePayload): Promise<Menu> {
+  return request<Menu>(
+    `/api/menus/${menuId}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    },
+    true
+  );
+}
+
+export function deleteMenu(menuId: number): Promise<{ deleted_id: number; name: string }> {
+  return request<{ deleted_id: number; name: string }>(
+    `/api/menus/${menuId}`,
+    {
+      method: "DELETE",
     },
     true
   );

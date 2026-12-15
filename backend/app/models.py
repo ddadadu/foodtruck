@@ -66,7 +66,9 @@ class OrderItem(Base):
     order_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("orders.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    menu_id: Mapped[int] = mapped_column(Integer, ForeignKey("menus.id"), nullable=False)
+    menu_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("menus.id", ondelete="SET NULL"), nullable=True
+    )
     menu_name_snapshot: Mapped[str] = mapped_column(String(80), nullable=False)
     unit_price_snapshot: Mapped[int] = mapped_column(Integer, nullable=False)
     quantity: Mapped[int] = mapped_column(Integer, nullable=False)

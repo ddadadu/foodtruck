@@ -1,5 +1,5 @@
 from sqlalchemy.orm import Session
-from app.models import Menu
+from app.models import Menu, Order
 
 INITIAL_MENUS = [
     {
@@ -42,7 +42,7 @@ INITIAL_MENUS = [
 
 def seed_menus(db: Session) -> None:
     """Seed 5 default foodtruck menus idempotently on first boot."""
-    if db.query(Menu).count() > 0:
+    if db.query(Menu).count() > 0 or db.query(Order).count() > 0:
         return
 
     for item in INITIAL_MENUS:

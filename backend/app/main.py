@@ -25,6 +25,15 @@ async def lifespan(_: FastAPI):
         raise last_error
 
     Base.metadata.create_all(bind=engine)
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE order_items ALTER COLUMN menu_id DROP NOT NULL"))
+        conn.execute(text("ALTER TABLE order_items DROP CONSTRAINT IF EXISTS order_items_menu_id_fkey"))
+        conn.execute(
+            text(
+                "ALTER TABLE order_items ADD CONSTRAINT order_items_menu_id_fkey "
+                "FOREIGN KEY (menu_id) REFERENCES menus(id) ON DELETE SET NULL"
+            )
+        )
     db = SessionLocal()
     try:
         seed_menus(db)

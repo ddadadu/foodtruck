@@ -76,6 +76,7 @@ export function CustomerPage() {
       const currentCart = cartRef.current;
       const nextCart: Record<number, number> = {};
       const removedNames: string[] = [];
+      let removedDeletedCount = 0;
       let cartChanged = false;
 
       for (const [idStr, qty] of Object.entries(currentCart)) {
@@ -85,8 +86,12 @@ export function CustomerPage() {
           nextCart[id] = qty;
         } else {
           cartChanged = true;
-          if (qty > 0 && menu?.is_sold_out) {
-            removedNames.push(menu.name);
+          if (qty > 0) {
+            if (!menu) {
+              removedDeletedCount += 1;
+            } else if (menu.is_sold_out) {
+              removedNames.push(menu.name);
+            }
           }
         }
       }
@@ -94,8 +99,11 @@ export function CustomerPage() {
       if (cartChanged) {
         cartRef.current = nextCart;
         setCart(nextCart);
-        if (removedNames.length > 0) {
-          const notice = `방금 품절된 메뉴(${removedNames.join(", ")})가 장바구니에서 제외되었습니다.`;
+        if (removedNames.length > 0 || removedDeletedCount > 0) {
+          const notice =
+            removedDeletedCount > 0
+              ? "방금 품절되거나 판매 종료된 메뉴가 장바구니에서 제외되었습니다."
+              : `방금 품절된 메뉴(${removedNames.join(", ")})가 장바구니에서 제외되었습니다.`;
           setSoldOutNotice(notice);
           setOrderError(notice);
           if (Object.keys(nextCart).length === 0) {

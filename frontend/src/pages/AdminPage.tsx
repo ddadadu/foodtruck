@@ -6,15 +6,20 @@ import {
   LogOut,
   Minus,
   PackageX,
+  Pencil,
   Plus,
   RefreshCw,
   ShoppingCart,
+  Trash2,
   Truck,
+  X,
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import {
   ApiError,
+  createMenu,
   createOrder,
+  deleteMenu,
   fetchAdminMe,
   fetchDailySummary,
   fetchMenus,
@@ -22,6 +27,7 @@ import {
   getStoredToken,
   setStoredToken,
   setUnauthorizedHandler,
+  updateMenu,
   updateMenuSoldOut,
   updateOrderStatus,
 } from "../api";
@@ -48,6 +54,8 @@ type AdminTab = "queue" | "pos" | "menus" | "summary";
 type QueueStatusFilter = "ACTIVE" | "ALL" | OrderStatus;
 type QueueChannelFilter = "ALL" | OrderChannel;
 
+const MENU_EMOJI_PRESETS = ["🌮", "🌭", "🍢", "🍟", "🍋", "🍔", "🍕", "🍗", "🥤", "🧇", "🍜", "🍧", "🍽️"];
+
 export function AdminPage() {
   const [authChecked, setAuthChecked] = useState(false);
   const [adminUser, setAdminUser] = useState<string | null>(null);
@@ -70,6 +78,17 @@ export function AdminPage() {
   const [summaryDate, setSummaryDate] = useState<string>(() => getKstTodayString());
   const [summary, setSummary] = useState<DailySummary | null>(null);
   const [summaryLoading, setSummaryLoading] = useState(false);
+
+  // Menu CRUD modal state
+  const [menuModalOpen, setMenuModalOpen] = useState(false);
+  const [editingMenu, setEditingMenu] = useState<Menu | null>(null);
+  const [menuName, setMenuName] = useState("");
+  const [menuPrice, setMenuPrice] = useState("");
+  const [menuDescription, setMenuDescription] = useState("");
+  const [menuEmoji, setMenuEmoji] = useState("🍽️");
+  const [menuSortOrder, setMenuSortOrder] = useState("1");
+  const [menuSubmitting, setMenuSubmitting] = useState(false);
+  const [menuFormError, setMenuFormError] = useState<string | null>(null);
 
   const handleLogout = useCallback(() => {
     setStoredToken(null);
@@ -194,6 +213,97 @@ export function AdminPage() {
       await refreshQueueAndMenus();
     } catch (err) {
       setActionError(err instanceof ApiError ? err.message : "품절 상태 변경에 실패했습니다.");
+    }
+  };
+
+  const openCreateMenuModal = () => {
+    const nextSort = menus.reduce((max, m) => Math.max(max, m.sort_order), 0) + 1;
+    setEditingMenu(null);
+    setMenuName("");
+    setMenuPrice("");
+    setMenuDescription("");
+    setMenuEmoji("🍽️");
+    setMenuSortOrder(String(nextSort));
+    setMenuFormError(null);
+    setMenuModalOpen(true);
+  };
+
+  const openEditMenuModal = (menu: Menu) => {
+    setEditingMenu(menu);
+    setMenuName(menu.name);
+    setMenuPrice(String(menu.price));
+    setMenuDescription(menu.description);
+    setMenuEmoji(menu.emoji);
+    setMenuSortOrder(String(menu.sort_order));
+    setMenuFormError(null);
+    setMenuModalOpen(true);
+  };
+
+  const handleMenuFormSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    const trimmedName = menuName.trim();
+    const parsedPrice = Number(menuPrice);
+    const parsedSort = Number(menuSortOrder);
+
+    if (!trimmedName) {
+      setMenuFormError("메뉴 이름을 입력해 주세요.");
+      return;
+    }
+    if (!Number.isInteger(parsedPrice) || parsedPrice < 0 || parsedPrice > 1000000) {
+      setMenuFormError("가격은 0원 이상 1,000,000원 이하의 정수로 입력해 주세요.");
+      return;
+    }
+    if (!Number.isInteger(parsedSort) || parsedSort < 0 || parsedSort > 9999) {
+      setMenuFormError("정렬 순서는 0 이상의 정수로 입력해 주세요.");
+      return;
+    }
+
+    setMenuSubmitting(true);
+    setMenuFormError(null);
+    try {
+      if (editingMenu) {
+        await updateMenu(editingMenu.id, {
+          name: trimmedName,
+          price: parsedPrice,
+          description: menuDescription.trim(),
+          emoji: menuEmoji.trim() || "🍽️",
+          sort_order: parsedSort,
+        });
+      } else {
+        await createMenu({
+          name: trimmedName,
+          price: parsedPrice,
+          description: menuDescription.trim(),
+          emoji: menuEmoji.trim() || "🍽️",
+          sort_order: parsedSort,
+        });
+      }
+      setMenuModalOpen(false);
+      await refreshQueueAndMenus();
+    } catch (err) {
+      setMenuFormError(err instanceof ApiError ? err.message : "메뉴 저장에 실패했습니다.");
+    } finally {
+      setMenuSubmitting(false);
+    }
+  };
+
+  const handleDeleteMenu = async (menu: Menu) => {
+    const confirmed = window.confirm(
+      `'${menu.name}' 메뉴를 삭제할까요?\n기존 주문 내역과 마감 매출 기록은 그대로 유지됩니다.`
+    );
+    if (!confirmed) return;
+
+    try {
+      await deleteMenu(menu.id);
+      setPosCart((prev) => {
+        if (!(menu.id in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[menu.id];
+        return copy;
+      });
+      await refreshQueueAndMenus();
+    } catch (err) {
+      setActionError(err instanceof ApiError ? err.message : "메뉴 삭제에 실패했습니다.");
     }
   };
 
@@ -687,54 +797,94 @@ export function AdminPage() {
 
         {activeTab === "menus" && (
           <section className="space-y-3">
-            <div className="rounded-2xl border border-slate-200 bg-white p-4">
-              <h2 className="text-base font-extrabold text-slate-900">메뉴 판매 · 품절 관리</h2>
-              <p className="mt-0.5 text-xs text-slate-500">
-                품절로 전환하면 손님 웹 화면과 현장 POS에서 즉시 주문이 차단되며, 서버 재시작 후에도 유지됩니다.
-              </p>
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4">
+              <div>
+                <h2 className="text-base font-extrabold text-slate-900">
+                  메뉴 관리 (추가 · 수정 · 삭제 · 품절)
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  품절 전환 시 즉시 주문이 차단되며, 메뉴 삭제 시에도 기존 주문·마감 내역은 안전하게 보존됩니다.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={openCreateMenuModal}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-orange-500 px-4 py-2.5 text-xs font-extrabold text-white shadow-sm hover:bg-orange-600"
+              >
+                <Plus className="h-4 w-4" />
+                새 메뉴 추가
+              </button>
             </div>
 
-            <div className="space-y-2.5">
-              {menus.map((menu) => (
-                <div
-                  key={menu.id}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4"
-                >
-                  <div className="flex items-center gap-3">
-                    <span className="text-3xl">{menu.emoji}</span>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="text-base font-bold text-slate-900">{menu.name}</span>
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-xs font-bold ${
-                            menu.is_sold_out
-                              ? "bg-rose-100 text-rose-700"
-                              : "bg-emerald-100 text-emerald-700"
-                          }`}
-                        >
-                          {menu.is_sold_out ? "품절" : "판매중"}
-                        </span>
+            {menus.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-slate-300 bg-white py-12 text-center text-sm text-slate-500">
+                등록된 메뉴가 없습니다. &quot;새 메뉴 추가&quot; 버튼을 눌러 메뉴를 등록해 주세요.
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {menus.map((menu) => (
+                  <div
+                    key={menu.id}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4"
+                  >
+                    <div className="flex items-center gap-3">
+                      <span className="text-3xl">{menu.emoji}</span>
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-base font-bold text-slate-900">{menu.name}</span>
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-xs font-bold ${
+                              menu.is_sold_out
+                                ? "bg-rose-100 text-rose-700"
+                                : "bg-emerald-100 text-emerald-700"
+                            }`}
+                          >
+                            {menu.is_sold_out ? "품절" : "판매중"}
+                          </span>
+                          <span className="text-[11px] font-medium text-slate-400">
+                            순서 {menu.sort_order}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-500">
+                          {formatCurrency(menu.price)}
+                          {menu.description ? ` · ${menu.description}` : ""}
+                        </p>
                       </div>
-                      <p className="text-xs text-slate-500">
-                        {formatCurrency(menu.price)} · {menu.description}
-                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleSoldOut(menu)}
+                        className={`rounded-xl px-3.5 py-2 text-xs font-extrabold transition ${
+                          menu.is_sold_out
+                            ? "bg-emerald-600 text-white hover:bg-emerald-700"
+                            : "bg-rose-600 text-white hover:bg-rose-700"
+                        }`}
+                      >
+                        {menu.is_sold_out ? "판매 재개" : "품절 처리"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openEditMenuModal(menu)}
+                        className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                        수정
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteMenu(menu)}
+                        className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        삭제
+                      </button>
                     </div>
                   </div>
-
-                  <button
-                    type="button"
-                    onClick={() => handleToggleSoldOut(menu)}
-                    className={`rounded-xl px-4 py-2.5 text-xs font-extrabold transition ${
-                      menu.is_sold_out
-                        ? "bg-emerald-600 text-white hover:bg-emerald-700"
-                        : "bg-rose-600 text-white hover:bg-rose-700"
-                    }`}
-                  >
-                    {menu.is_sold_out ? "판매 재개하기" : "품절 처리하기"}
-                  </button>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </section>
         )}
 
@@ -874,6 +1024,136 @@ export function AdminPage() {
           </section>
         )}
       </main>
+
+      {menuModalOpen && (
+        <div className="fixed inset-0 z-40 flex items-end justify-center bg-slate-900/50 p-0 sm:items-center sm:p-4">
+          <div className="w-full max-w-md rounded-t-3xl bg-white p-5 shadow-xl sm:rounded-2xl">
+            <div className="mb-4 flex items-center justify-between">
+              <h3 className="text-lg font-extrabold text-slate-900">
+                {editingMenu ? "메뉴 수정" : "새 메뉴 추가"}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setMenuModalOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleMenuFormSubmit} className="space-y-4">
+              <div>
+                <p className="mb-1.5 text-xs font-bold text-slate-700">아이콘 선택</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {MENU_EMOJI_PRESETS.map((em) => (
+                    <button
+                      key={em}
+                      type="button"
+                      onClick={() => setMenuEmoji(em)}
+                      className={`flex h-9 w-9 items-center justify-center rounded-xl border text-lg transition ${
+                        menuEmoji === em
+                          ? "border-orange-500 bg-orange-50 ring-2 ring-orange-200"
+                          : "border-slate-200 bg-white hover:bg-slate-50"
+                      }`}
+                    >
+                      {em}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-700" htmlFor="menu-name">
+                  메뉴 이름
+                </label>
+                <input
+                  id="menu-name"
+                  type="text"
+                  maxLength={80}
+                  value={menuName}
+                  onChange={(e) => setMenuName(e.target.value)}
+                  placeholder="예: 크림 치즈볼"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-orange-500 focus:outline-none"
+                  required
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-700" htmlFor="menu-price">
+                    가격 (원)
+                  </label>
+                  <input
+                    id="menu-price"
+                    type="number"
+                    min={0}
+                    max={1000000}
+                    step={100}
+                    value={menuPrice}
+                    onChange={(e) => setMenuPrice(e.target.value)}
+                    placeholder="5000"
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-orange-500 focus:outline-none"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-700" htmlFor="menu-sort">
+                    정렬 순서
+                  </label>
+                  <input
+                    id="menu-sort"
+                    type="number"
+                    min={0}
+                    max={9999}
+                    value={menuSortOrder}
+                    onChange={(e) => setMenuSortOrder(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-orange-500 focus:outline-none"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-700" htmlFor="menu-desc">
+                  설명 (선택)
+                </label>
+                <input
+                  id="menu-desc"
+                  type="text"
+                  maxLength={200}
+                  value={menuDescription}
+                  onChange={(e) => setMenuDescription(e.target.value)}
+                  placeholder="예: 바삭한 튀김 속에 달콤한 크림치즈 가득"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-orange-500 focus:outline-none"
+                />
+              </div>
+
+              {menuFormError && (
+                <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-medium text-rose-700">
+                  {menuFormError}
+                </div>
+              )}
+
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setMenuModalOpen(false)}
+                  className="w-1/3 rounded-xl border border-slate-200 bg-white py-3 text-sm font-bold text-slate-600 hover:bg-slate-50"
+                >
+                  취소
+                </button>
+                <button
+                  type="submit"
+                  disabled={menuSubmitting}
+                  className="w-2/3 rounded-xl bg-orange-500 py-3 text-sm font-extrabold text-white hover:bg-orange-600 disabled:opacity-60"
+                >
+                  {menuSubmitting ? "저장 중..." : editingMenu ? "수정 저장" : "메뉴 추가"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
