@@ -40,6 +40,13 @@ def create_order(
             detail="현장 주문 접수는 운영자 로그인이 필요합니다.",
         )
 
+    customer_nickname = payload.customer_nickname.strip()
+    if not customer_nickname:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="닉네임을 입력해 주세요.",
+        )
+
     merged_quantities: dict[int, int] = {}
     for item in payload.items:
         merged_quantities[item.menu_id] = merged_quantities.get(item.menu_id, 0) + item.quantity
@@ -93,6 +100,7 @@ def create_order(
     order = Order(
         business_date=business_date,
         order_number=next_order_number,
+        customer_nickname=customer_nickname,
         channel=payload.channel.value,
         payment_method=payload.payment_method.value,
         status=OrderStatus.RECEIVED.value,
@@ -117,10 +125,18 @@ def create_order(
 @router.get("/lookup", response_model=OrderResponse)
 def lookup_order(
     order_number: int = Query(..., ge=1),
+    nickname: str = Query(..., min_length=1, max_length=40),
     target_date: Optional[date] = Query(default=None, alias="date"),
     db: Session = Depends(get_db),
 ) -> Order:
-    """Look up a single order by order_number for customer status tracking."""
+    """Look up a single order by order_number and customer nickname."""
+    cleaned_nickname = nickname.strip()
+    if not cleaned_nickname:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="닉네임을 입력해 주세요.",
+        )
+
     query_date = target_date or kst_today()
     order = (
         db.query(Order)
@@ -128,10 +144,10 @@ def lookup_order(
         .filter(Order.business_date == query_date, Order.order_number == order_number)
         .first()
     )
-    if not order:
+    if not order or order.customer_nickname.strip().lower() != cleaned_nickname.lower():
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"{query_date.isoformat()} 날짜의 #{order_number}번 주문을 찾을 수 없습니다.",
+            detail="주문번호 또는 닉네임이 일치하는 주문을 찾을 수 없습니다.",
         )
     return order
 

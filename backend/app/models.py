@@ -42,6 +42,7 @@ class Order(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     business_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
     order_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    customer_nickname: Mapped[str] = mapped_column(String(40), nullable=False, default="")
     channel: Mapped[str] = mapped_column(String(16), nullable=False)
     payment_method: Mapped[str] = mapped_column(String(24), nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="RECEIVED")

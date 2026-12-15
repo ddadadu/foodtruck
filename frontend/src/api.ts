@@ -158,8 +158,15 @@ export function createOrder(payload: OrderCreatePayload, asAdmin = false): Promi
   );
 }
 
-export function lookupOrder(orderNumber: number, date?: string): Promise<Order> {
-  const params = new URLSearchParams({ order_number: String(orderNumber) });
+export function lookupOrder(
+  orderNumber: number,
+  nickname: string,
+  date?: string
+): Promise<Order> {
+  const params = new URLSearchParams({
+    order_number: String(orderNumber),
+    nickname: nickname.trim(),
+  });
   if (date) params.set("date", date);
   return request<Order>(`/api/orders/lookup?${params.toString()}`);
 }

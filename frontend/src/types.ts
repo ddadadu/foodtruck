@@ -49,6 +49,7 @@ export interface Order {
   id: number;
   business_date: string;
   order_number: number;
+  customer_nickname: string;
   channel: OrderChannel;
   payment_method: PaymentMethod;
   status: OrderStatus;
@@ -62,6 +63,7 @@ export interface Order {
 export interface OrderCreatePayload {
   channel: OrderChannel;
   payment_method: PaymentMethod;
+  customer_nickname: string;
   items: { menu_id: number; quantity: number }[];
   memo?: string;
 }

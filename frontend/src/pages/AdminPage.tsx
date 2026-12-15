@@ -70,6 +70,7 @@ export function AdminPage() {
   // POS state
   const [posCart, setPosCart] = useState<Record<number, number>>({});
   const [posPayment, setPosPayment] = useState<PaymentMethod>("CARD");
+  const [posNickname, setPosNickname] = useState("");
   const [posMemo, setPosMemo] = useState("");
   const [posSubmitting, setPosSubmitting] = useState(false);
   const [posSuccessOrder, setPosSuccessOrder] = useState<Order | null>(null);
@@ -323,6 +324,12 @@ export function AdminPage() {
   const handlePosSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (posCartItems.length === 0) return;
+    const trimmedNickname = posNickname.trim();
+    if (!trimmedNickname) {
+      setActionError("현장 주문 손님 닉네임을 입력해 주세요. (상태 조회 확인용)");
+      return;
+    }
+
     setPosSubmitting(true);
     setActionError(null);
     try {
@@ -330,12 +337,14 @@ export function AdminPage() {
         {
           channel: "ONSITE",
           payment_method: posPayment,
+          customer_nickname: trimmedNickname,
           items: posCartItems.map((i) => ({ menu_id: i.menu.id, quantity: i.quantity })),
           memo: posMemo.trim() || undefined,
         },
         true
       );
       setPosCart({});
+      setPosNickname("");
       setPosMemo("");
       setPosSuccessOrder(created);
       await refreshQueueAndMenus();
@@ -523,6 +532,9 @@ export function AdminPage() {
                           <span className="text-2xl font-black text-slate-900">
                             #{order.order_number}
                           </span>
+                          <span className="rounded-lg bg-slate-100 px-2 py-0.5 text-xs font-bold text-slate-700">
+                            {order.customer_nickname}님
+                          </span>
                           <StatusBadge status={order.status} />
                           <ChannelBadge channel={order.channel} />
                           <PaymentBadge method={order.payment_method} />
@@ -626,10 +638,10 @@ export function AdminPage() {
                 <div className="flex items-center justify-between rounded-2xl border border-emerald-300 bg-emerald-50 p-4">
                   <div>
                     <p className="text-sm font-extrabold text-emerald-900">
-                      현장 주문 #{posSuccessOrder.order_number}번 접수 완료!
+                      현장 주문 #{posSuccessOrder.order_number}번 ({posSuccessOrder.customer_nickname}님) 접수 완료!
                     </p>
                     <p className="text-xs text-emerald-700">
-                      손님에게 #{posSuccessOrder.order_number}번을 안내해 주세요. (웹/현장 통합 번호)
+                      손님에게 주문번호 #{posSuccessOrder.order_number}번과 닉네임({posSuccessOrder.customer_nickname})을 안내해 주세요.
                     </p>
                   </div>
                   <button
@@ -760,6 +772,31 @@ export function AdminPage() {
                       </button>
                     ))}
                   </div>
+                </div>
+
+                <div>
+                  <div className="mb-1 flex items-center justify-between">
+                    <label className="text-xs font-bold text-slate-700" htmlFor="pos-nickname">
+                      손님 닉네임 (필수 · 조회 확인용)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setPosNickname("현장손님")}
+                      className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-200"
+                    >
+                      기본값(현장손님)
+                    </button>
+                  </div>
+                  <input
+                    id="pos-nickname"
+                    type="text"
+                    maxLength={40}
+                    value={posNickname}
+                    onChange={(e) => setPosNickname(e.target.value)}
+                    placeholder="예: 홍길동 또는 뒤 4자리"
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                    required
+                  />
                 </div>
 
                 <div>
@@ -971,6 +1008,7 @@ export function AdminPage() {
                       <thead className="border-b border-slate-200 bg-slate-50 text-xs text-slate-600">
                         <tr>
                           <th className="px-4 py-3">주문번호</th>
+                          <th className="px-4 py-3">닉네임</th>
                           <th className="px-4 py-3">접수시각</th>
                           <th className="px-4 py-3">경로</th>
                           <th className="px-4 py-3">결제</th>
@@ -982,7 +1020,7 @@ export function AdminPage() {
                       <tbody className="divide-y divide-slate-100">
                         {summary.orders.length === 0 ? (
                           <tr>
-                            <td colSpan={7} className="px-4 py-10 text-center text-slate-500">
+                            <td colSpan={8} className="px-4 py-10 text-center text-slate-500">
                               {summary.business_date}에 접수된 주문이 없습니다.
                             </td>
                           </tr>
@@ -991,6 +1029,9 @@ export function AdminPage() {
                             <tr key={order.id} className="hover:bg-slate-50">
                               <td className="px-4 py-3 font-black text-slate-900">
                                 #{order.order_number}
+                              </td>
+                              <td className="px-4 py-3 text-xs font-semibold text-slate-700">
+                                {order.customer_nickname}
                               </td>
                               <td className="px-4 py-3 text-xs text-slate-500">
                                 {formatKstTime(order.created_at)}

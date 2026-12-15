@@ -34,6 +34,9 @@ async def lifespan(_: FastAPI):
                 "FOREIGN KEY (menu_id) REFERENCES menus(id) ON DELETE SET NULL"
             )
         )
+        conn.execute(
+            text("ALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_nickname VARCHAR(40) NOT NULL DEFAULT ''")
+        )
     db = SessionLocal()
     try:
         seed_menus(db)

@@ -107,6 +107,7 @@ erDiagram
         int id PK
         date business_date "KST 기준 영업일"
         int order_number "당일 통합 순번 (UNIQUE with business_date)"
+        varchar customer_nickname "주문자 닉네임 (타인 조회 방지)"
         varchar channel "WEB | ONSITE"
         varchar payment_method "CARD | TRANSFER | PAY_AT_COUNTER"
         varchar status "RECEIVED | COOKING | COMPLETED | CANCELED"

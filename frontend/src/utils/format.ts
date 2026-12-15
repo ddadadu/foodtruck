@@ -64,7 +64,7 @@ function escapeCsvCell(value: string): string {
 }
 
 export function downloadSummaryCsv(businessDate: string, orders: Order[]): void {
-  const header = ["영업일", "주문번호", "접수경로", "결제방식", "최종상태", "주문내역", "총금액(원)", "접수시각", "메모"];
+  const header = ["영업일", "주문번호", "닉네임", "접수경로", "결제방식", "최종상태", "주문내역", "총금액(원)", "접수시각", "메모"];
   const rows = orders.map((order) => {
     const itemText = order.items
       .map((item) => `${item.menu_name_snapshot}x${item.quantity}`)
@@ -72,6 +72,7 @@ export function downloadSummaryCsv(businessDate: string, orders: Order[]): void 
     return [
       order.business_date,
       `#${order.order_number}`,
+      order.customer_nickname,
       CHANNEL_LABELS[order.channel],
       PAYMENT_LABELS[order.payment_method],
       STATUS_LABELS[order.status],

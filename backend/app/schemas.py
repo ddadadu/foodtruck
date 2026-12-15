@@ -85,6 +85,7 @@ class OrderItemCreate(BaseModel):
 class OrderCreateRequest(BaseModel):
     channel: OrderChannel
     payment_method: PaymentMethod
+    customer_nickname: str = Field(min_length=1, max_length=40)
     items: list[OrderItemCreate] = Field(min_length=1)
     memo: Optional[str] = Field(default=None, max_length=200)
 
@@ -109,6 +110,7 @@ class OrderResponse(BaseModel):
     id: int
     business_date: date
     order_number: int
+    customer_nickname: str
     channel: OrderChannel
     payment_method: PaymentMethod
     status: OrderStatus

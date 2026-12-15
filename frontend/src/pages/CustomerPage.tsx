@@ -19,24 +19,38 @@ import { formatCurrency, formatKstTime, getKstTodayString } from "../utils/forma
 
 type TabType = "order" | "lookup";
 
-const RECENT_ORDERS_KEY = "foodtruck_recent_orders_v1";
+const RECENT_ORDERS_KEY = "foodtruck_recent_orders_v2";
+const LAST_NICKNAME_KEY = "foodtruck_last_nickname";
 
-function loadRecentOrderNumbers(today: string): number[] {
+interface RecentOrderRef {
+  number: number;
+  nickname: string;
+}
+
+function loadRecentOrders(today: string): RecentOrderRef[] {
   try {
     const raw = localStorage.getItem(RECENT_ORDERS_KEY);
     if (!raw) return [];
-    const parsed = JSON.parse(raw) as { date?: string; numbers?: number[] };
-    if (parsed.date !== today || !Array.isArray(parsed.numbers)) return [];
-    return parsed.numbers.filter((n) => typeof n === "number" && n > 0);
+    const parsed = JSON.parse(raw) as { date?: string; orders?: RecentOrderRef[] };
+    if (parsed.date !== today || !Array.isArray(parsed.orders)) return [];
+    return parsed.orders.filter(
+      (item) =>
+        typeof item?.number === "number" &&
+        item.number > 0 &&
+        typeof item?.nickname === "string" &&
+        item.nickname.trim().length > 0
+    );
   } catch {
     return [];
   }
 }
 
-function saveRecentOrderNumber(today: string, orderNumber: number): number[] {
-  const existing = loadRecentOrderNumbers(today);
-  const updated = [orderNumber, ...existing.filter((n) => n !== orderNumber)].slice(0, 5);
-  localStorage.setItem(RECENT_ORDERS_KEY, JSON.stringify({ date: today, numbers: updated }));
+function saveRecentOrder(today: string, orderNumber: number, nickname: string): RecentOrderRef[] {
+  const existing = loadRecentOrders(today);
+  const nextItem: RecentOrderRef = { number: orderNumber, nickname };
+  const updated = [nextItem, ...existing.filter((o) => o.number !== orderNumber)].slice(0, 5);
+  localStorage.setItem(RECENT_ORDERS_KEY, JSON.stringify({ date: today, orders: updated }));
+  localStorage.setItem(LAST_NICKNAME_KEY, nickname);
   return updated;
 }
 
@@ -51,17 +65,21 @@ export function CustomerPage() {
   const [soldOutNotice, setSoldOutNotice] = useState<string | null>(null);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("CARD");
+  const [customerNickname, setCustomerNickname] = useState(
+    () => localStorage.getItem(LAST_NICKNAME_KEY) || ""
+  );
   const [memo, setMemo] = useState("");
   const [submittingOrder, setSubmittingOrder] = useState(false);
   const [orderError, setOrderError] = useState<string | null>(null);
 
   const today = getKstTodayString();
-  const [recentNumbers, setRecentNumbers] = useState<number[]>(() => loadRecentOrderNumbers(today));
+  const [recentOrders, setRecentOrders] = useState<RecentOrderRef[]>(() => loadRecentOrders(today));
   const [lookupInput, setLookupInput] = useState("");
+  const [lookupNicknameInput, setLookupNicknameInput] = useState("");
   const [trackedOrder, setTrackedOrder] = useState<Order | null>(null);
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [lookupLoading, setLookupLoading] = useState(false);
-  const [justOrderedNumber, setJustOrderedNumber] = useState<number | null>(null);
+  const [justOrderedInfo, setJustOrderedInfo] = useState<RecentOrderRef | null>(null);
 
   useEffect(() => {
     cartRef.current = cart;
@@ -124,33 +142,38 @@ export function CustomerPage() {
     return () => window.clearInterval(timer);
   }, [loadMenus]);
 
-  const performLookup = useCallback(async (orderNumber: number, silent = false) => {
-    if (!silent) {
-      setLookupLoading(true);
-      setLookupError(null);
-    }
-    try {
-      const order = await lookupOrder(orderNumber);
-      setTrackedOrder(order);
-      setLookupError(null);
-    } catch (err) {
+  const performLookup = useCallback(
+    async (orderNumber: number, nickname: string, silent = false) => {
       if (!silent) {
-        setTrackedOrder(null);
-        setLookupError(err instanceof ApiError ? err.message : "주문 조회에 실패했습니다.");
+        setLookupLoading(true);
+        setLookupError(null);
       }
-    } finally {
-      if (!silent) {
-        setLookupLoading(false);
+      try {
+        const order = await lookupOrder(orderNumber, nickname);
+        setTrackedOrder(order);
+        setLookupError(null);
+      } catch (err) {
+        if (!silent) {
+          setTrackedOrder(null);
+          setLookupError(err instanceof ApiError ? err.message : "주문 조회에 실패했습니다.");
+        }
+      } finally {
+        if (!silent) {
+          setLookupLoading(false);
+        }
       }
-    }
-  }, []);
+    },
+    []
+  );
 
   useEffect(() => {
     if (activeTab !== "lookup") return;
     if (!trackedOrder) {
-      if (recentNumbers.length > 0 && !lookupInput) {
-        setLookupInput(String(recentNumbers[0]));
-        performLookup(recentNumbers[0]);
+      if (recentOrders.length > 0 && !lookupInput && !lookupNicknameInput) {
+        const latest = recentOrders[0];
+        setLookupInput(String(latest.number));
+        setLookupNicknameInput(latest.nickname);
+        performLookup(latest.number, latest.nickname);
       }
       return;
     }
@@ -158,10 +181,10 @@ export function CustomerPage() {
       return;
     }
     const timer = window.setInterval(() => {
-      performLookup(trackedOrder.order_number, true);
+      performLookup(trackedOrder.order_number, trackedOrder.customer_nickname, true);
     }, 3000);
     return () => window.clearInterval(timer);
-  }, [activeTab, trackedOrder, recentNumbers, lookupInput, performLookup]);
+  }, [activeTab, trackedOrder, recentOrders, lookupInput, lookupNicknameInput, performLookup]);
 
   const cartItems = useMemo(() => {
     return Object.entries(cart)
@@ -199,6 +222,12 @@ export function CustomerPage() {
     e.preventDefault();
     if (cartItems.length === 0) return;
 
+    const trimmedNickname = customerNickname.trim();
+    if (!trimmedNickname) {
+      setOrderError("주문 상태 조회 및 타인 조회 방지를 위해 닉네임을 입력해 주세요.");
+      return;
+    }
+
     setOrderError(null);
     setSubmittingOrder(true);
     try {
@@ -206,6 +235,7 @@ export function CustomerPage() {
         {
           channel: "WEB",
           payment_method: paymentMethod,
+          customer_nickname: trimmedNickname,
           items: cartItems.map((item) => ({
             menu_id: item.menu.id,
             quantity: item.quantity,
@@ -221,8 +251,11 @@ export function CustomerPage() {
       setCheckoutOpen(false);
       setTrackedOrder(created);
       setLookupInput(String(created.order_number));
-      setJustOrderedNumber(created.order_number);
-      setRecentNumbers(saveRecentOrderNumber(created.business_date, created.order_number));
+      setLookupNicknameInput(created.customer_nickname);
+      setJustOrderedInfo({ number: created.order_number, nickname: created.customer_nickname });
+      setRecentOrders(
+        saveRecentOrder(created.business_date, created.order_number, created.customer_nickname)
+      );
       setActiveTab("lookup");
       setLookupError(null);
     } catch (err) {
@@ -237,12 +270,17 @@ export function CustomerPage() {
   const handleLookupSubmit = (e: FormEvent) => {
     e.preventDefault();
     const num = Number(lookupInput.trim());
+    const nick = lookupNicknameInput.trim();
     if (!Number.isInteger(num) || num < 1) {
       setLookupError("1 이상의 주문번호를 입력해 주세요.");
       return;
     }
-    setJustOrderedNumber(null);
-    performLookup(num);
+    if (!nick) {
+      setLookupError("주문 시 입력한 닉네임을 입력해 주세요.");
+      return;
+    }
+    setJustOrderedInfo(null);
+    performLookup(num, nick);
   };
 
   return (
@@ -288,9 +326,9 @@ export function CustomerPage() {
             }`}
           >
             주문 상태 조회
-            {recentNumbers.length > 0 && (
+            {recentOrders.length > 0 && (
               <span className="ml-1.5 rounded-full bg-orange-100 px-1.5 py-0.5 text-[11px] text-orange-700">
-                #{recentNumbers[0]}
+                #{recentOrders[0].number}
               </span>
             )}
           </button>
@@ -432,12 +470,13 @@ export function CustomerPage() {
 
         {activeTab === "lookup" && (
           <section className="space-y-4">
-            {justOrderedNumber !== null && (
+            {justOrderedInfo !== null && (
               <div className="flex items-start gap-2.5 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-emerald-900">
                 <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />
                 <div>
                   <p className="text-sm font-bold">
-                    주문이 정상 접수되었습니다! 주문번호 #{justOrderedNumber}번
+                    주문이 정상 접수되었습니다! 주문번호 #{justOrderedInfo.number}번 (
+                    {justOrderedInfo.nickname}님)
                   </p>
                   <p className="mt-0.5 text-xs text-emerald-700">
                     조리 상태가 바뀌면 이 화면에서 자동으로 업데이트됩니다.
@@ -452,11 +491,14 @@ export function CustomerPage() {
             >
               <label
                 htmlFor="order-number-lookup"
-                className="mb-2 block text-sm font-bold text-slate-800"
+                className="mb-1 block text-sm font-bold text-slate-800"
               >
-                주문번호로 현재 상태 확인 (현장/웹 주문 공통)
+                주문번호 + 닉네임으로 상태 확인
               </label>
-              <div className="flex gap-2">
+              <p className="mb-3 text-xs text-slate-500">
+                타인의 주문 조회를 방지하기 위해 주문번호와 주문 시 입력한 닉네임을 함께 확인합니다.
+              </p>
+              <div className="grid gap-2 sm:grid-cols-5">
                 <input
                   id="order-number-lookup"
                   type="number"
@@ -464,38 +506,48 @@ export function CustomerPage() {
                   inputMode="numeric"
                   value={lookupInput}
                   onChange={(e) => setLookupInput(e.target.value)}
-                  placeholder="예: 1"
-                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-orange-500 focus:outline-none focus:ring-2 focus:ring-orange-200"
+                  placeholder="주문번호 (예: 1)"
+                  className="rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-orange-500 focus:outline-none focus:ring-2 focus:ring-orange-200 sm:col-span-2"
+                />
+                <input
+                  id="order-nickname-lookup"
+                  type="text"
+                  maxLength={40}
+                  value={lookupNicknameInput}
+                  onChange={(e) => setLookupNicknameInput(e.target.value)}
+                  placeholder="닉네임 입력"
+                  className="rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-orange-500 focus:outline-none focus:ring-2 focus:ring-orange-200 sm:col-span-2"
                 />
                 <button
                   type="submit"
                   disabled={lookupLoading}
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-bold text-white hover:bg-slate-800 disabled:opacity-60"
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-bold text-white hover:bg-slate-800 disabled:opacity-60 sm:col-span-1"
                 >
                   <Search className="h-4 w-4" />
                   조회
                 </button>
               </div>
 
-              {recentNumbers.length > 0 && (
+              {recentOrders.length > 0 && (
                 <div className="mt-3 flex flex-wrap items-center gap-1.5">
                   <span className="text-xs text-slate-500">내 최근 주문:</span>
-                  {recentNumbers.map((num) => (
+                  {recentOrders.map((item) => (
                     <button
-                      key={num}
+                      key={item.number}
                       type="button"
                       onClick={() => {
-                        setLookupInput(String(num));
-                        setJustOrderedNumber(null);
-                        performLookup(num);
+                        setLookupInput(String(item.number));
+                        setLookupNicknameInput(item.nickname);
+                        setJustOrderedInfo(null);
+                        performLookup(item.number, item.nickname);
                       }}
                       className={`rounded-lg border px-2.5 py-1 text-xs font-bold transition ${
-                        trackedOrder?.order_number === num
+                        trackedOrder?.order_number === item.number
                           ? "border-orange-400 bg-orange-50 text-orange-700"
                           : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
                       }`}
                     >
-                      #{num}
+                      #{item.number} ({item.nickname})
                     </button>
                   ))}
                 </div>
@@ -515,16 +567,21 @@ export function CustomerPage() {
                     <p className="text-xs font-medium text-slate-500">
                       {trackedOrder.business_date} · {formatKstTime(trackedOrder.created_at)}
                     </p>
-                    <div className="mt-1 flex items-center gap-2">
+                    <div className="mt-1 flex flex-wrap items-center gap-2">
                       <span className="text-3xl font-black text-slate-900">
                         #{trackedOrder.order_number}
+                      </span>
+                      <span className="rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-700">
+                        {trackedOrder.customer_nickname}님
                       </span>
                       <StatusBadge status={trackedOrder.status} />
                     </div>
                   </div>
                   <button
                     type="button"
-                    onClick={() => performLookup(trackedOrder.order_number)}
+                    onClick={() =>
+                      performLookup(trackedOrder.order_number, trackedOrder.customer_nickname)
+                    }
                     className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
@@ -649,6 +706,25 @@ export function CustomerPage() {
                     </button>
                   ))}
                 </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-700" htmlFor="order-nickname">
+                  주문자 닉네임 (필수 · 상태 조회 시 본인 확인용)
+                </label>
+                <input
+                  id="order-nickname"
+                  type="text"
+                  maxLength={40}
+                  value={customerNickname}
+                  onChange={(e) => setCustomerNickname(e.target.value)}
+                  placeholder="예: 민제 / 휴대폰 뒤 4자리"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-orange-500 focus:outline-none"
+                  required
+                />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  다른 사람이 내 주문 내역을 조회하지 못하도록 닉네임을 함께 확인합니다.
+                </p>
               </div>
 
               <div>
