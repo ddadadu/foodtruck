@@ -1,4 +1,4 @@
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
@@ -47,6 +47,8 @@ export function CustomerPage() {
   const [menuError, setMenuError] = useState<string | null>(null);
 
   const [cart, setCart] = useState<Record<number, number>>({});
+  const cartRef = useRef<Record<number, number>>({});
+  const [soldOutNotice, setSoldOutNotice] = useState<string | null>(null);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("CARD");
   const [memo, setMemo] = useState("");
@@ -61,25 +63,46 @@ export function CustomerPage() {
   const [lookupLoading, setLookupLoading] = useState(false);
   const [justOrderedNumber, setJustOrderedNumber] = useState<number | null>(null);
 
+  useEffect(() => {
+    cartRef.current = cart;
+  }, [cart]);
+
   const loadMenus = useCallback(async () => {
     try {
       const data = await fetchMenus();
       setMenus(data);
       setMenuError(null);
-      setCart((prev) => {
-        const next: Record<number, number> = {};
-        let changed = false;
-        for (const [idStr, qty] of Object.entries(prev)) {
-          const id = Number(idStr);
-          const menu = data.find((m) => m.id === id);
-          if (menu && !menu.is_sold_out && qty > 0) {
-            next[id] = qty;
-          } else {
-            changed = true;
+
+      const currentCart = cartRef.current;
+      const nextCart: Record<number, number> = {};
+      const removedNames: string[] = [];
+      let cartChanged = false;
+
+      for (const [idStr, qty] of Object.entries(currentCart)) {
+        const id = Number(idStr);
+        const menu = data.find((m) => m.id === id);
+        if (menu && !menu.is_sold_out && qty > 0) {
+          nextCart[id] = qty;
+        } else {
+          cartChanged = true;
+          if (qty > 0 && menu?.is_sold_out) {
+            removedNames.push(menu.name);
           }
         }
-        return changed ? next : prev;
-      });
+      }
+
+      if (cartChanged) {
+        cartRef.current = nextCart;
+        setCart(nextCart);
+        if (removedNames.length > 0) {
+          const notice = `방금 품절된 메뉴(${removedNames.join(", ")})가 장바구니에서 제외되었습니다.`;
+          setSoldOutNotice(notice);
+          setOrderError(notice);
+          if (Object.keys(nextCart).length === 0) {
+            setCheckoutOpen(false);
+          }
+        }
+      }
     } catch (err) {
       setMenuError(err instanceof ApiError ? err.message : "메뉴를 불러오지 못했습니다.");
     } finally {
@@ -185,6 +208,7 @@ export function CustomerPage() {
       );
 
       setCart({});
+      setSoldOutNotice(null);
       setMemo("");
       setCheckoutOpen(false);
       setTrackedOrder(created);
@@ -287,6 +311,23 @@ export function CustomerPage() {
               <div className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">
                 <AlertCircle className="h-4 w-4 shrink-0" />
                 {menuError}
+              </div>
+            )}
+
+            {soldOutNotice && (
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm font-medium text-amber-900">
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="h-4 w-4 shrink-0 text-amber-600" />
+                  <span>{soldOutNotice}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSoldOutNotice(null)}
+                  className="rounded-lg p-1 text-amber-700 hover:bg-amber-100"
+                  aria-label="알림 닫기"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
             )}
 
