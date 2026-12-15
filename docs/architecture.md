@@ -9,13 +9,13 @@
 ```mermaid
 flowchart TB
     subgraph Users["사용자 접점 (모바일 / 태블릿 / PC)"]
-        Customer["손님 스마트폰\nhttp://<EC2-IP>/"]
-        Operator["운영자 태블릿·PC\nhttp://<EC2-IP>/admin"]
+        Customer["손님 스마트폰\nhttp://3.25.132.60/"]
+        Operator["운영자 태블릿·PC\nhttp://3.25.132.60/admin"]
     end
 
-    subgraph AWS["AWS Cloud (VPC / Public Subnet / Elastic IP)"]
-        SG["AWS Security Group\nInbound: 80(HTTP) 전체 허용 / 22(SSH) 관리자 IP 제한"]
-        subgraph EC2["AWS EC2 Instance (Ubuntu 24.04 LTS)"]
+    subgraph AWS["AWS Cloud (ap-southeast-2 / VPC / Public Subnet)"]
+        SG["AWS Security Group\nInbound: 80(HTTP) 전체 허용 / 22(SSH) 허용"]
+        subgraph EC2["AWS EC2 Instance (t3.micro · Ubuntu 26.04.1 LTS · 1GB Swap)"]
             subgraph Compose["Docker Compose (foodtruck-net bridge 네트워크)"]
                 Frontend["frontend 컨테이너\nNginx 1.27 + React(Vite/TS)\n포트 :80 노출"]
                 Backend["backend 컨테이너\nFastAPI + SQLAlchemy + Uvicorn\n내부 포트 :8000 (외부 미노출)"]
@@ -40,16 +40,16 @@ flowchart TB
 
 ```text
   [손님 스마트폰 (QR/URL)]              [운영자 태블릿/PC]
-  http://<EC2-IP>/                     http://<EC2-IP>/admin
+  http://3.25.132.60/                  http://3.25.132.60/admin
           │                                    │
           └──────────────┬─────────────────────┘
                          ▼  HTTP :80
 ┌──────────────────────────────────────────────────────────────────────┐
-│ AWS Cloud (VPC / Public Subnet / Elastic IP)                         │
+│ AWS Cloud (ap-southeast-2 / VPC / Public Subnet)                     │
 │ ┌──────────────────────────────────────────────────────────────────┐ │
-│ │ AWS Security Group (Inbound: 80/HTTP 허용, 22/SSH 관리자 IP 제한) │ │
+│ │ AWS Security Group (Inbound: 80/HTTP 허용, 22/SSH 허용)          │ │
 │ │ ┌──────────────────────────────────────────────────────────────┐ │ │
-│ │ │ AWS EC2 Instance (Ubuntu 24.04 LTS)                          │ │ │
+│ │ │ AWS EC2 Instance (t3.micro / Ubuntu 26.04.1 LTS / 1GB Swap)  │ │ │
 │ │ │                                                              │ │ │
 │ │ │  ── Docker Compose (foodtruck-net bridge 네트워크) ────────  │ │ │
 │ │ │                                                              │ │ │
@@ -132,7 +132,7 @@ erDiagram
 ## 4. 요청 흐름 및 핵심 설계 결정
 
 1. **단일 진입점 (Nginx Reverse Proxy)**:
-   - 브라우저는 `http://<EC2-IP>/` 또는 `http://<EC2-IP>/admin` 으로 접속하고, API는 동일 오리진 `/api/*` 로 요청합니다.
+   - 브라우저는 `http://3.25.132.60/` 또는 `http://3.25.132.60/admin` 으로 접속하고, API는 동일 오리진 `/api/*` 로 요청합니다.
    - CORS 설정 문제 없이 동작하며, 백엔드(`8000`)와 DB(`5432`) 포트를 AWS Security Group에 노출하지 않아 보안이 강화됩니다.
 2. **웹/현장 통합 주문번호 채번 (`Asia/Seoul` 기준)**:
    - 손님 웹 주문(`WEB`)과 운영자 현장 POS 주문(`ONSITE`) 모두 PostgreSQL 트랜잭션 내에서 `pg_advisory_xact_lock`으로 동시성 충돌을 막고 당일 순번(`#1`, `#2`, `#3`…)을 부여합니다.
