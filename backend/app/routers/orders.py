@@ -1,0 +1,248 @@
+from datetime import date
+from typing import Optional
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import func, text
+from sqlalchemy.orm import Session, selectinload
+from app.auth import get_optional_admin, require_admin
+from app.config import kst_now, kst_today
+from app.database import get_db
+from app.models import Menu, Order, OrderItem
+from app.schemas import (
+    DailySummaryResponse,
+    OrderChannel,
+    OrderCreateRequest,
+    OrderResponse,
+    OrderStatus,
+    OrderStatusUpdateRequest,
+    PaymentMethod,
+)
+
+router = APIRouter(prefix="/orders", tags=["orders"])
+
+ALLOWED_TRANSITIONS: dict[OrderStatus, set[OrderStatus]] = {
+    OrderStatus.RECEIVED: {OrderStatus.COOKING, OrderStatus.CANCELED},
+    OrderStatus.COOKING: {OrderStatus.COMPLETED, OrderStatus.RECEIVED, OrderStatus.CANCELED},
+    OrderStatus.COMPLETED: {OrderStatus.COOKING},
+    OrderStatus.CANCELED: set(),
+}
+
+
+@router.post("", response_model=OrderResponse, status_code=status.HTTP_201_CREATED)
+def create_order(
+    payload: OrderCreateRequest,
+    db: Session = Depends(get_db),
+    admin_user: Optional[str] = Depends(get_optional_admin),
+) -> Order:
+    """Create a web or onsite order with unified daily sequential order_number."""
+    if payload.channel == OrderChannel.ONSITE and not admin_user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="현장 주문 접수는 운영자 로그인이 필요합니다.",
+        )
+
+    merged_quantities: dict[int, int] = {}
+    for item in payload.items:
+        merged_quantities[item.menu_id] = merged_quantities.get(item.menu_id, 0) + item.quantity
+
+    menu_ids = list(merged_quantities.keys())
+    menus = db.query(Menu).filter(Menu.id.in_(menu_ids)).all()
+    menus_by_id = {m.id: m for m in menus}
+
+    missing_ids = [mid for mid in menu_ids if mid not in menus_by_id]
+    if missing_ids:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"존재하지 않는 메뉴가 포함되어 있습니다. (id: {missing_ids[0]})",
+        )
+
+    sold_out_names = [menus_by_id[mid].name for mid in menu_ids if menus_by_id[mid].is_sold_out]
+    if sold_out_names:
+        joined = ", ".join(sold_out_names)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"품절된 메뉴는 주문할 수 없습니다: {joined}",
+        )
+
+    business_date = kst_today()
+    lock_key = int(business_date.strftime("%Y%m%d"))
+    db.execute(text("SELECT pg_advisory_xact_lock(:lock_key)"), {"lock_key": lock_key})
+
+    max_order_num = (
+        db.query(func.max(Order.order_number))
+        .filter(Order.business_date == business_date)
+        .scalar()
+    )
+    next_order_number = (max_order_num or 0) + 1
+
+    now = kst_now()
+    total_amount = 0
+    order_items: list[OrderItem] = []
+    for mid, qty in merged_quantities.items():
+        menu = menus_by_id[mid]
+        total_amount += menu.price * qty
+        order_items.append(
+            OrderItem(
+                menu_id=menu.id,
+                menu_name_snapshot=menu.name,
+                unit_price_snapshot=menu.price,
+                quantity=qty,
+            )
+        )
+
+    memo = payload.memo.strip() if payload.memo and payload.memo.strip() else None
+    order = Order(
+        business_date=business_date,
+        order_number=next_order_number,
+        channel=payload.channel.value,
+        payment_method=payload.payment_method.value,
+        status=OrderStatus.RECEIVED.value,
+        total_amount=total_amount,
+        memo=memo,
+        created_at=now,
+        updated_at=now,
+        items=order_items,
+    )
+    db.add(order)
+    db.commit()
+
+    created = (
+        db.query(Order)
+        .options(selectinload(Order.items))
+        .filter(Order.id == order.id)
+        .one()
+    )
+    return created
+
+
+@router.get("/lookup", response_model=OrderResponse)
+def lookup_order(
+    order_number: int = Query(..., ge=1),
+    target_date: Optional[date] = Query(default=None, alias="date"),
+    db: Session = Depends(get_db),
+) -> Order:
+    """Look up a single order by order_number for customer status tracking."""
+    query_date = target_date or kst_today()
+    order = (
+        db.query(Order)
+        .options(selectinload(Order.items))
+        .filter(Order.business_date == query_date, Order.order_number == order_number)
+        .first()
+    )
+    if not order:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"{query_date.isoformat()} 날짜의 #{order_number}번 주문을 찾을 수 없습니다.",
+        )
+    return order
+
+
+@router.get("/summary", response_model=DailySummaryResponse)
+def daily_summary(
+    target_date: Optional[date] = Query(default=None, alias="date"),
+    db: Session = Depends(get_db),
+    _: str = Depends(require_admin),
+) -> DailySummaryResponse:
+    """Return end-of-day summary statistics and full order list for the target date."""
+    query_date = target_date or kst_today()
+    orders = (
+        db.query(Order)
+        .options(selectinload(Order.items))
+        .filter(Order.business_date == query_date)
+        .order_by(Order.order_number.asc())
+        .all()
+    )
+
+    counts_by_status = {s.value: 0 for s in OrderStatus}
+    counts_by_channel = {c.value: 0 for c in OrderChannel}
+    counts_by_payment_method = {p.value: 0 for p in PaymentMethod}
+    total_revenue = 0
+    canceled_amount = 0
+
+    for order in orders:
+        counts_by_status[order.status] = counts_by_status.get(order.status, 0) + 1
+        counts_by_channel[order.channel] = counts_by_channel.get(order.channel, 0) + 1
+        counts_by_payment_method[order.payment_method] = (
+            counts_by_payment_method.get(order.payment_method, 0) + 1
+        )
+        if order.status == OrderStatus.CANCELED.value:
+            canceled_amount += order.total_amount
+        else:
+            total_revenue += order.total_amount
+
+    return DailySummaryResponse(
+        business_date=query_date,
+        total_orders=len(orders),
+        counts_by_status=counts_by_status,
+        counts_by_channel=counts_by_channel,
+        counts_by_payment_method=counts_by_payment_method,
+        total_revenue=total_revenue,
+        canceled_amount=canceled_amount,
+        orders=orders,
+    )
+
+
+@router.get("", response_model=list[OrderResponse])
+def list_orders(
+    target_date: Optional[date] = Query(default=None, alias="date"),
+    order_status: Optional[OrderStatus] = Query(default=None, alias="status"),
+    channel: Optional[OrderChannel] = Query(default=None),
+    db: Session = Depends(get_db),
+    _: str = Depends(require_admin),
+) -> list[Order]:
+    """List unified web & onsite orders for operator queue management."""
+    query_date = target_date or kst_today()
+    query = (
+        db.query(Order)
+        .options(selectinload(Order.items))
+        .filter(Order.business_date == query_date)
+    )
+    if order_status is not None:
+        query = query.filter(Order.status == order_status.value)
+    if channel is not None:
+        query = query.filter(Order.channel == channel.value)
+
+    return query.order_by(Order.order_number.asc()).all()
+
+
+@router.patch("/{order_id}/status", response_model=OrderResponse)
+def update_order_status(
+    order_id: int,
+    payload: OrderStatusUpdateRequest,
+    db: Session = Depends(get_db),
+    _: str = Depends(require_admin),
+) -> Order:
+    """Transition an order status along allowed operator workflow."""
+    order = (
+        db.query(Order)
+        .options(selectinload(Order.items))
+        .filter(Order.id == order_id)
+        .first()
+    )
+    if not order:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="주문을 찾을 수 없습니다.",
+        )
+
+    current_status = OrderStatus(order.status)
+    target_status = payload.status
+    if current_status == target_status:
+        return order
+
+    if target_status not in ALLOWED_TRANSITIONS[current_status]:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"현재 상태({current_status.value})에서 {target_status.value}(으)로 변경할 수 없습니다.",
+        )
+
+    order.status = target_status.value
+    order.updated_at = kst_now()
+    db.commit()
+
+    updated = (
+        db.query(Order)
+        .options(selectinload(Order.items))
+        .filter(Order.id == order.id)
+        .one()
+    )
+    return updated

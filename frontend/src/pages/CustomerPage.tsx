@@ -1,0 +1,641 @@
+import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import {
+  AlertCircle,
+  CheckCircle2,
+  Minus,
+  Plus,
+  RefreshCw,
+  Search,
+  ShoppingBag,
+  Truck,
+  X,
+} from "lucide-react";
+import { Link } from "react-router-dom";
+import { ApiError, createOrder, fetchMenus, lookupOrder } from "../api";
+import { OrderStatusStepper } from "../components/OrderStatusStepper";
+import { ChannelBadge, PaymentBadge, StatusBadge } from "../components/StatusBadge";
+import type { Menu, Order, PaymentMethod } from "../types";
+import { formatCurrency, formatKstTime, getKstTodayString } from "../utils/format";
+
+type TabType = "order" | "lookup";
+
+const RECENT_ORDERS_KEY = "foodtruck_recent_orders_v1";
+
+function loadRecentOrderNumbers(today: string): number[] {
+  try {
+    const raw = localStorage.getItem(RECENT_ORDERS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as { date?: string; numbers?: number[] };
+    if (parsed.date !== today || !Array.isArray(parsed.numbers)) return [];
+    return parsed.numbers.filter((n) => typeof n === "number" && n > 0);
+  } catch {
+    return [];
+  }
+}
+
+function saveRecentOrderNumber(today: string, orderNumber: number): number[] {
+  const existing = loadRecentOrderNumbers(today);
+  const updated = [orderNumber, ...existing.filter((n) => n !== orderNumber)].slice(0, 5);
+  localStorage.setItem(RECENT_ORDERS_KEY, JSON.stringify({ date: today, numbers: updated }));
+  return updated;
+}
+
+export function CustomerPage() {
+  const [activeTab, setActiveTab] = useState<TabType>("order");
+  const [menus, setMenus] = useState<Menu[]>([]);
+  const [loadingMenus, setLoadingMenus] = useState(true);
+  const [menuError, setMenuError] = useState<string | null>(null);
+
+  const [cart, setCart] = useState<Record<number, number>>({});
+  const [checkoutOpen, setCheckoutOpen] = useState(false);
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("CARD");
+  const [memo, setMemo] = useState("");
+  const [submittingOrder, setSubmittingOrder] = useState(false);
+  const [orderError, setOrderError] = useState<string | null>(null);
+
+  const today = getKstTodayString();
+  const [recentNumbers, setRecentNumbers] = useState<number[]>(() => loadRecentOrderNumbers(today));
+  const [lookupInput, setLookupInput] = useState("");
+  const [trackedOrder, setTrackedOrder] = useState<Order | null>(null);
+  const [lookupError, setLookupError] = useState<string | null>(null);
+  const [lookupLoading, setLookupLoading] = useState(false);
+  const [justOrderedNumber, setJustOrderedNumber] = useState<number | null>(null);
+
+  const loadMenus = useCallback(async () => {
+    try {
+      const data = await fetchMenus();
+      setMenus(data);
+      setMenuError(null);
+      setCart((prev) => {
+        const next: Record<number, number> = {};
+        let changed = false;
+        for (const [idStr, qty] of Object.entries(prev)) {
+          const id = Number(idStr);
+          const menu = data.find((m) => m.id === id);
+          if (menu && !menu.is_sold_out && qty > 0) {
+            next[id] = qty;
+          } else {
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    } catch (err) {
+      setMenuError(err instanceof ApiError ? err.message : "메뉴를 불러오지 못했습니다.");
+    } finally {
+      setLoadingMenus(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadMenus();
+    const timer = window.setInterval(loadMenus, 5000);
+    return () => window.clearInterval(timer);
+  }, [loadMenus]);
+
+  const performLookup = useCallback(async (orderNumber: number, silent = false) => {
+    if (!silent) {
+      setLookupLoading(true);
+      setLookupError(null);
+    }
+    try {
+      const order = await lookupOrder(orderNumber);
+      setTrackedOrder(order);
+      setLookupError(null);
+    } catch (err) {
+      if (!silent) {
+        setTrackedOrder(null);
+        setLookupError(err instanceof ApiError ? err.message : "주문 조회에 실패했습니다.");
+      }
+    } finally {
+      if (!silent) {
+        setLookupLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeTab !== "lookup") return;
+    if (!trackedOrder) {
+      if (recentNumbers.length > 0 && !lookupInput) {
+        setLookupInput(String(recentNumbers[0]));
+        performLookup(recentNumbers[0]);
+      }
+      return;
+    }
+    if (trackedOrder.status === "COMPLETED" || trackedOrder.status === "CANCELED") {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      performLookup(trackedOrder.order_number, true);
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [activeTab, trackedOrder, recentNumbers, lookupInput, performLookup]);
+
+  const cartItems = useMemo(() => {
+    return Object.entries(cart)
+      .map(([idStr, qty]) => {
+        const menu = menus.find((m) => m.id === Number(idStr));
+        return menu && qty > 0 ? { menu, quantity: qty } : null;
+      })
+      .filter((x): x is { menu: Menu; quantity: number } => x !== null);
+  }, [cart, menus]);
+
+  const totalCount = useMemo(
+    () => cartItems.reduce((sum, item) => sum + item.quantity, 0),
+    [cartItems]
+  );
+
+  const totalAmount = useMemo(
+    () => cartItems.reduce((sum, item) => sum + item.menu.price * item.quantity, 0),
+    [cartItems]
+  );
+
+  const changeQty = (menu: Menu, delta: number) => {
+    if (menu.is_sold_out && delta > 0) return;
+    setCart((prev) => {
+      const nextQty = (prev[menu.id] ?? 0) + delta;
+      if (nextQty <= 0) {
+        const copy = { ...prev };
+        delete copy[menu.id];
+        return copy;
+      }
+      return { ...prev, [menu.id]: Math.min(nextQty, 99) };
+    });
+  };
+
+  const handleSubmitOrder = async (e: FormEvent) => {
+    e.preventDefault();
+    if (cartItems.length === 0) return;
+
+    setOrderError(null);
+    setSubmittingOrder(true);
+    try {
+      const created = await createOrder(
+        {
+          channel: "WEB",
+          payment_method: paymentMethod,
+          items: cartItems.map((item) => ({
+            menu_id: item.menu.id,
+            quantity: item.quantity,
+          })),
+          memo: memo.trim() || undefined,
+        },
+        false
+      );
+
+      setCart({});
+      setMemo("");
+      setCheckoutOpen(false);
+      setTrackedOrder(created);
+      setLookupInput(String(created.order_number));
+      setJustOrderedNumber(created.order_number);
+      setRecentNumbers(saveRecentOrderNumber(created.business_date, created.order_number));
+      setActiveTab("lookup");
+      setLookupError(null);
+    } catch (err) {
+      const message = err instanceof ApiError ? err.message : "주문 접수에 실패했습니다.";
+      setOrderError(message);
+      await loadMenus();
+    } finally {
+      setSubmittingOrder(false);
+    }
+  };
+
+  const handleLookupSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    const num = Number(lookupInput.trim());
+    if (!Number.isInteger(num) || num < 1) {
+      setLookupError("1 이상의 주문번호를 입력해 주세요.");
+      return;
+    }
+    setJustOrderedNumber(null);
+    performLookup(num);
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-50 pb-28">
+      <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur">
+        <div className="mx-auto flex max-w-2xl items-center justify-between px-4 py-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-orange-500 text-white">
+              <Truck className="h-5 w-5" />
+            </div>
+            <div>
+              <h1 className="text-base font-extrabold text-slate-900">오늘의 푸드트럭</h1>
+              <p className="text-xs text-slate-500">모바일 간편 주문 · 실시간 조리 현황</p>
+            </div>
+          </div>
+          <Link
+            to="/admin"
+            className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+          >
+            운영자
+          </Link>
+        </div>
+
+        <div className="mx-auto grid max-w-2xl grid-cols-2 border-t border-slate-100 px-4">
+          <button
+            type="button"
+            onClick={() => setActiveTab("order")}
+            className={`border-b-2 py-2.5 text-sm font-bold transition ${
+              activeTab === "order"
+                ? "border-orange-500 text-orange-600"
+                : "border-transparent text-slate-500 hover:text-slate-700"
+            }`}
+          >
+            메뉴 &amp; 주문하기
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("lookup")}
+            className={`border-b-2 py-2.5 text-sm font-bold transition ${
+              activeTab === "lookup"
+                ? "border-orange-500 text-orange-600"
+                : "border-transparent text-slate-500 hover:text-slate-700"
+            }`}
+          >
+            주문 상태 조회
+            {recentNumbers.length > 0 && (
+              <span className="ml-1.5 rounded-full bg-orange-100 px-1.5 py-0.5 text-[11px] text-orange-700">
+                #{recentNumbers[0]}
+              </span>
+            )}
+          </button>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-2xl px-4 py-5">
+        {activeTab === "order" && (
+          <section className="space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">오늘의 메뉴</h2>
+                <p className="text-xs text-slate-500">품절 메뉴는 주문할 수 없습니다 (5초마다 자동 갱신)</p>
+              </div>
+              <button
+                type="button"
+                onClick={loadMenus}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                새로고침
+              </button>
+            </div>
+
+            {menuError && (
+              <div className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                {menuError}
+              </div>
+            )}
+
+            {loadingMenus ? (
+              <div className="space-y-3">
+                {[1, 2, 3].map((n) => (
+                  <div key={n} className="h-24 animate-pulse rounded-2xl bg-slate-200" />
+                ))}
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {menus.map((menu) => {
+                  const qty = cart[menu.id] ?? 0;
+                  return (
+                    <div
+                      key={menu.id}
+                      className={`flex items-center justify-between gap-3 rounded-2xl border p-4 transition ${
+                        menu.is_sold_out
+                          ? "border-slate-200 bg-slate-100 opacity-70"
+                          : qty > 0
+                          ? "border-orange-300 bg-orange-50/40 shadow-sm"
+                          : "border-slate-200 bg-white shadow-sm"
+                      }`}
+                    >
+                      <div className="flex min-w-0 items-start gap-3">
+                        <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-2xl">
+                          {menu.emoji}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-base font-bold text-slate-900">{menu.name}</h3>
+                            {menu.is_sold_out && (
+                              <span className="rounded-md bg-rose-600 px-2 py-0.5 text-[11px] font-bold text-white">
+                                품절
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-0.5 text-xs text-slate-500">{menu.description}</p>
+                          <p className="mt-1.5 text-sm font-extrabold text-orange-600">
+                            {formatCurrency(menu.price)}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="shrink-0">
+                        {menu.is_sold_out ? (
+                          <button
+                            type="button"
+                            disabled
+                            className="cursor-not-allowed rounded-xl bg-slate-300 px-3 py-2 text-xs font-bold text-slate-500"
+                          >
+                            주문 불가
+                          </button>
+                        ) : qty === 0 ? (
+                          <button
+                            type="button"
+                            onClick={() => changeQty(menu, 1)}
+                            className="inline-flex items-center gap-1 rounded-xl bg-orange-500 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-orange-600"
+                          >
+                            <Plus className="h-4 w-4" />
+                            담기
+                          </button>
+                        ) : (
+                          <div className="flex items-center gap-2 rounded-xl border border-orange-200 bg-white p-1">
+                            <button
+                              type="button"
+                              onClick={() => changeQty(menu, -1)}
+                              className="flex h-7 w-7 items-center justify-center rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200"
+                              aria-label="수량 감소"
+                            >
+                              <Minus className="h-3.5 w-3.5" />
+                            </button>
+                            <span className="w-5 text-center text-sm font-bold text-slate-900">
+                              {qty}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => changeQty(menu, 1)}
+                              className="flex h-7 w-7 items-center justify-center rounded-lg bg-orange-500 text-white hover:bg-orange-600"
+                              aria-label="수량 증가"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
+        {activeTab === "lookup" && (
+          <section className="space-y-4">
+            {justOrderedNumber !== null && (
+              <div className="flex items-start gap-2.5 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-emerald-900">
+                <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />
+                <div>
+                  <p className="text-sm font-bold">
+                    주문이 정상 접수되었습니다! 주문번호 #{justOrderedNumber}번
+                  </p>
+                  <p className="mt-0.5 text-xs text-emerald-700">
+                    조리 상태가 바뀌면 이 화면에서 자동으로 업데이트됩니다.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            <form
+              onSubmit={handleLookupSubmit}
+              className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
+            >
+              <label
+                htmlFor="order-number-lookup"
+                className="mb-2 block text-sm font-bold text-slate-800"
+              >
+                주문번호로 현재 상태 확인 (현장/웹 주문 공통)
+              </label>
+              <div className="flex gap-2">
+                <input
+                  id="order-number-lookup"
+                  type="number"
+                  min={1}
+                  inputMode="numeric"
+                  value={lookupInput}
+                  onChange={(e) => setLookupInput(e.target.value)}
+                  placeholder="예: 1"
+                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-orange-500 focus:outline-none focus:ring-2 focus:ring-orange-200"
+                />
+                <button
+                  type="submit"
+                  disabled={lookupLoading}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-bold text-white hover:bg-slate-800 disabled:opacity-60"
+                >
+                  <Search className="h-4 w-4" />
+                  조회
+                </button>
+              </div>
+
+              {recentNumbers.length > 0 && (
+                <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs text-slate-500">내 최근 주문:</span>
+                  {recentNumbers.map((num) => (
+                    <button
+                      key={num}
+                      type="button"
+                      onClick={() => {
+                        setLookupInput(String(num));
+                        setJustOrderedNumber(null);
+                        performLookup(num);
+                      }}
+                      className={`rounded-lg border px-2.5 py-1 text-xs font-bold transition ${
+                        trackedOrder?.order_number === num
+                          ? "border-orange-400 bg-orange-50 text-orange-700"
+                          : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                      }`}
+                    >
+                      #{num}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </form>
+
+            {lookupError && (
+              <div className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">
+                {lookupError}
+              </div>
+            )}
+
+            {trackedOrder && (
+              <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+                <div className="flex items-start justify-between">
+                  <div>
+                    <p className="text-xs font-medium text-slate-500">
+                      {trackedOrder.business_date} · {formatKstTime(trackedOrder.created_at)}
+                    </p>
+                    <div className="mt-1 flex items-center gap-2">
+                      <span className="text-3xl font-black text-slate-900">
+                        #{trackedOrder.order_number}
+                      </span>
+                      <StatusBadge status={trackedOrder.status} />
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => performLookup(trackedOrder.order_number)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    상태 갱신
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  <ChannelBadge channel={trackedOrder.channel} />
+                  <PaymentBadge method={trackedOrder.payment_method} />
+                </div>
+
+                <OrderStatusStepper status={trackedOrder.status} />
+
+                <div className="border-t border-slate-100 pt-3">
+                  <h4 className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-500">
+                    주문 내역
+                  </h4>
+                  <ul className="space-y-1.5 text-sm">
+                    {trackedOrder.items.map((item) => (
+                      <li key={item.id} className="flex justify-between text-slate-700">
+                        <span>
+                          {item.menu_name_snapshot} × {item.quantity}
+                        </span>
+                        <span className="font-semibold">
+                          {formatCurrency(item.unit_price_snapshot * item.quantity)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                  {trackedOrder.memo && (
+                    <p className="mt-2 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
+                      요청사항: {trackedOrder.memo}
+                    </p>
+                  )}
+                  <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-3 text-base font-extrabold text-slate-900">
+                    <span>총 주문 금액</span>
+                    <span className="text-orange-600">
+                      {formatCurrency(trackedOrder.total_amount)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            )}
+          </section>
+        )}
+      </main>
+
+      {activeTab === "order" && totalCount > 0 && (
+        <div className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 p-3 backdrop-blur">
+          <div className="mx-auto flex max-w-2xl items-center justify-between gap-3">
+            <div>
+              <p className="text-xs font-medium text-slate-500">총 {totalCount}개 선택</p>
+              <p className="text-lg font-extrabold text-slate-900">{formatCurrency(totalAmount)}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setOrderError(null);
+                setCheckoutOpen(true);
+              }}
+              className="inline-flex items-center gap-2 rounded-xl bg-orange-500 px-5 py-3 text-sm font-bold text-white shadow-sm hover:bg-orange-600"
+            >
+              <ShoppingBag className="h-4 w-4" />
+              주문 확인하기
+            </button>
+          </div>
+        </div>
+      )}
+
+      {checkoutOpen && (
+        <div className="fixed inset-0 z-40 flex items-end justify-center bg-slate-900/50 p-0 sm:items-center sm:p-4">
+          <div className="w-full max-w-lg rounded-t-3xl bg-white p-5 shadow-xl sm:rounded-2xl">
+            <div className="mb-4 flex items-center justify-between">
+              <h3 className="text-lg font-extrabold text-slate-900">주문 확인 및 접수</h3>
+              <button
+                type="button"
+                onClick={() => setCheckoutOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitOrder} className="space-y-4">
+              <div className="max-h-44 space-y-2 overflow-y-auto rounded-xl bg-slate-50 p-3">
+                {cartItems.map(({ menu, quantity }) => (
+                  <div key={menu.id} className="flex items-center justify-between text-sm">
+                    <span className="font-medium text-slate-800">
+                      {menu.emoji} {menu.name} × {quantity}
+                    </span>
+                    <span className="font-bold text-slate-900">
+                      {formatCurrency(menu.price * quantity)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              <div>
+                <p className="mb-2 text-xs font-bold text-slate-700">
+                  결제 방식 선택 (MVP 흐름 시뮬레이션 · 실제 결제 미연동)
+                </p>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      { value: "CARD", label: "카드결제" },
+                      { value: "TRANSFER", label: "계좌이체" },
+                      { value: "PAY_AT_COUNTER", label: "현장결제" },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setPaymentMethod(opt.value)}
+                      className={`rounded-xl border px-3 py-2.5 text-xs font-bold transition ${
+                        paymentMethod === opt.value
+                          ? "border-orange-500 bg-orange-50 text-orange-700 ring-2 ring-orange-200"
+                          : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-700" htmlFor="order-memo">
+                  요청사항 (선택)
+                </label>
+                <input
+                  id="order-memo"
+                  type="text"
+                  maxLength={200}
+                  value={memo}
+                  onChange={(e) => setMemo(e.target.value)}
+                  placeholder="예: 고수 빼주세요 / 소스 따로 주세요"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-orange-500 focus:outline-none"
+                />
+              </div>
+
+              {orderError && (
+                <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-medium text-rose-700">
+                  {orderError}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={submittingOrder || cartItems.length === 0}
+                className="w-full rounded-xl bg-orange-500 py-3.5 text-sm font-extrabold text-white shadow-sm hover:bg-orange-600 disabled:opacity-60"
+              >
+                {submittingOrder
+                  ? "주문 접수 중..."
+                  : `${formatCurrency(totalAmount)} 주문 접수하기`}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,108 @@
+from datetime import date, datetime
+from enum import Enum
+from typing import Optional
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class OrderChannel(str, Enum):
+    WEB = "WEB"
+    ONSITE = "ONSITE"
+
+
+class PaymentMethod(str, Enum):
+    CARD = "CARD"
+    TRANSFER = "TRANSFER"
+    PAY_AT_COUNTER = "PAY_AT_COUNTER"
+
+
+class OrderStatus(str, Enum):
+    RECEIVED = "RECEIVED"
+    COOKING = "COOKING"
+    COMPLETED = "COMPLETED"
+    CANCELED = "CANCELED"
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class LoginResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    username: str
+
+
+class AdminUserResponse(BaseModel):
+    username: str
+
+
+class MenuResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    price: int
+    description: str
+    emoji: str
+    is_sold_out: bool
+    sort_order: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class SoldOutUpdateRequest(BaseModel):
+    is_sold_out: bool
+
+
+class OrderItemCreate(BaseModel):
+    menu_id: int = Field(ge=1)
+    quantity: int = Field(ge=1, le=99)
+
+
+class OrderCreateRequest(BaseModel):
+    channel: OrderChannel
+    payment_method: PaymentMethod
+    items: list[OrderItemCreate] = Field(min_length=1)
+    memo: Optional[str] = Field(default=None, max_length=200)
+
+
+class OrderStatusUpdateRequest(BaseModel):
+    status: OrderStatus
+
+
+class OrderItemResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    menu_id: int
+    menu_name_snapshot: str
+    unit_price_snapshot: int
+    quantity: int
+
+
+class OrderResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    business_date: date
+    order_number: int
+    channel: OrderChannel
+    payment_method: PaymentMethod
+    status: OrderStatus
+    total_amount: int
+    memo: Optional[str]
+    created_at: datetime
+    updated_at: datetime
+    items: list[OrderItemResponse]
+
+
+class DailySummaryResponse(BaseModel):
+    business_date: date
+    total_orders: int
+    counts_by_status: dict[str, int]
+    counts_by_channel: dict[str, int]
+    counts_by_payment_method: dict[str, int]
+    total_revenue: int
+    canceled_amount: int
+    orders: list[OrderResponse]
